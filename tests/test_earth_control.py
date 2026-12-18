@@ -2,6 +2,10 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 import uuid
 import pytest
+
+# EarthGlass is a private submodule; skip cleanly when it is not installed.
+pytest.importorskip("earthglass")
+
 from earthglass.spatial.engine import SpatialEngine
 from earthglass.spatial.models import Observation
 from blackfong_ecosystem.earth.control import EarthControl

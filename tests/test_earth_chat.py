@@ -4,6 +4,10 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+
+# EarthGlass is a private submodule; skip cleanly when it is not installed.
+pytest.importorskip("earthglass")
+
 from earthglass.spatial.engine import SpatialEngine
 from blackfong_ecosystem.earth.control import EarthControl
 from blackfong_ecosystem.earth.credentials import CredentialBroker
