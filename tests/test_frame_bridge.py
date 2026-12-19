@@ -170,6 +170,150 @@ def test_frame_bridge_double_tap_uses_consent_gated_audio_lane():
     assert transport.texts[-1].startswith("D.A.I.S.E")
 
 
+def test_frame_bridge_slow_daise_reply_does_not_tear_down_the_link():
+    class SlowHub(FakeHub):
+        async def post_chat(self, message: str, *, modality: str, context: Dict[str, Any]) -> Dict[str, Any]:
+            raise TimeoutError("D.A.I.S.E took too long")
+
+    class TapTransport(FakeTransport):
+        async def subscribe_taps(self) -> asyncio.Queue[Any]:
+            queue: asyncio.Queue[Any] = asyncio.Queue()
+            queue.put_nowait(3)  # look-and-ask -> post_chat times out
+            queue.put_nowait(1)  # the next tap must still be handled
+            return queue
+
+    hub = SlowHub()
+    transport = TapTransport()
+    service = FrameBridgeService(hub=hub, transport=transport)
+
+    async def _run() -> None:
+        task = asyncio.create_task(service._tap_loop())
+        await asyncio.sleep(0.2)
+        assert not task.done(), "tap loop must survive a failed hub turn"
+        task.cancel()
+
+    asyncio.run(_run())
+
+    assert any("Hub busy: TimeoutError" in text for text in transport.texts)
+    assert [p["tap_count"] for t, p in hub.events if t == "frame_tap_event"] == [3, 1]
+
+
+def test_frame_bridge_survives_hub_restart_without_dropping_the_glasses():
+    class RestartingHub(FakeHub):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stream_attempts = 0
+
+        async def iter_live_events(self) -> AsyncIterator[Dict[str, Any]]:
+            self.stream_attempts += 1
+            if self.stream_attempts == 1:
+                raise ConnectionError("hub restarted")  # httpx.ReadError in real life
+            yield {"event": "chat_complete", "data": {"result": {"response": "back online"}}}
+
+        async def post_device_report(self, device_id: str, report: Dict[str, Any]) -> Dict[str, Any]:
+            raise ConnectionError("hub restarting")
+
+    hub = RestartingHub()
+    transport = FakeTransport()
+    service = FrameBridgeService(hub=hub, transport=transport, heartbeat_interval_s=0.01)
+
+    async def _run() -> None:
+        stream = asyncio.create_task(service._live_stream_loop(retry_s=0.01))
+        beat = asyncio.create_task(service._heartbeat_loop())
+        await asyncio.sleep(0.2)
+        assert not stream.done() and not beat.done(), "hub hiccups must not end run()"
+        stream.cancel()
+        beat.cancel()
+
+    asyncio.run(_run())
+
+    assert hub.stream_attempts >= 2
+    assert any("back online" in text for text in transport.texts)
+
+
+def test_frame_tap_to_talk_sends_transcript_as_fast_text_with_lens_budget():
+    class TalkingTransport(FakeTransport):
+        async def collect_audio_phrase(self, *, timeout_s: float = 8.0) -> bytes:
+            return b"\x00\x01" * 400
+
+    hub = FakeHub()
+    service = FrameBridgeService(hub=hub, transport=TalkingTransport())
+
+    async def fake_transcribe(_pcm: bytes) -> str:
+        return "what time is it"
+
+    service._transcribe_audio = fake_transcribe  # type: ignore[method-assign]
+    asyncio.run(service.handle_tap(2))
+
+    message, modality, context = hub.chats[-1]
+    assert message == "what time is it"
+    assert modality == "text"  # not "voice": avoids the voice agent's second orchestrator pass + PC TTS
+    assert context["push_to_talk"] is True
+    assert context["analysis_mode"] == "fast"
+    assert context["reply_char_budget"] == 220
+
+
+def test_frame_reply_stays_on_lens_through_stray_taps_and_is_not_shown_twice():
+    hub = FakeHub()
+    transport = FakeTransport()
+    service = FrameBridgeService(hub=hub, transport=transport)
+
+    async def _turn() -> None:
+        await service.handle_tap(3)  # look-and-ask -> "Frame answer"
+        shown = len(transport.texts)
+        # the hub echoes the same reply on the live feed: must not be re-sent
+        await service._handle_live_event({"event": "chat_complete", "data": {"result": {"response": "Frame answer"}}})
+        assert len(transport.texts) == shown
+        # stray single taps right after the reply keep the reply up instead of the status card
+        await service.handle_tap(1)
+        await service.handle_tap(1)
+
+    asyncio.run(_turn())
+
+    assert transport.texts[-1] == "D.A.I.S.E\nFrame answer"
+    assert not any(t.startswith("O.B.E.O.S\nHealth") for t in transport.texts)
+
+
+def test_frame_bridge_throttles_10hz_imu_stream_and_accepts_raw_compass_tuple():
+    hub = FakeHub()
+    service = FrameBridgeService(hub=hub, transport=FakeTransport())
+
+    async def _stream() -> None:
+        for _ in range(30):  # ~3 s of 10 Hz samples, head rolled the whole time
+            await service.handle_imu({"pitch": 0, "roll": 30, "compass": (120, -40, 300)})
+        await service.handle_imu({"pitch": 0, "roll": 0, "compass": (120, -40, 300)})  # gesture released
+
+    asyncio.run(_stream())
+
+    imu_events = [p for t, p in hub.events if t == "frame_imu_observation"]
+    assert len(imu_events) == 2  # first sample + the change when the gesture ended
+    assert imu_events[0]["heading"] is None
+    assert len(hub.gestures) == 1  # held rotate is not re-sent 10x/s
+
+
+def test_frame_bridge_run_exits_when_ble_link_drops_so_supervisor_can_reconnect():
+    class DroppingTransport(FakeTransport):
+        def is_connected(self) -> bool:
+            return False  # glasses walked out of range / went to sleep
+
+    hub = FakeHub()
+    transport = DroppingTransport()
+    service = FrameBridgeService(hub=hub, transport=transport)
+
+    async def _run() -> None:
+        service._link_watchdog = lambda: FrameBridgeService._link_watchdog(service, interval_s=0.01)  # type: ignore[method-assign]
+        await asyncio.wait_for(service.run(), timeout=5)
+
+    try:
+        asyncio.run(_run())
+    except ConnectionError as exc:
+        assert "link lost" in str(exc)
+    else:
+        raise AssertionError("run() should raise when the BLE link drops")
+    assert transport.connected is False
+    assert hub.reports[-1][1]["status"] == "offline"
+
+
 def test_operator_chat_accepts_frame_origin_modality_and_context(tmp_path: Path):
     event_store = EventStore(tmp_path / "events.db")
     event_store.init_db()

@@ -21,6 +21,13 @@ FRAME_AUDIO_SUBS_MSG = 0x30
 FRAME_TAP_SUBS_MSG = 0x10
 FRAME_IMU_SUBS_MSG = 0x40
 
+_WHISPER_MODEL: Any = None
+FRAME_REPLY_CHAR_BUDGET = 220  # matches compact_frame_text(); the lens shows ~4 short lines
+FRAME_WHISPER_PROMPT = (
+    "Hey Blackfong. Talking to D.A.I.S.E on O.B.E.O.S through Brilliant Frame glasses. "
+    "Blackfong, Daise, OBEOS, Thoughtglass, EarthGlass, Tailscale."
+)
+
 
 def _now() -> float:
     return time.time()
@@ -200,6 +207,7 @@ class BrilliantFrameTransport:
         self._imu_rx: Any = None
         self._audio_rx: Any = None
         self._photo_rx: Any = None
+        self._send_lock: Optional[asyncio.Lock] = None
 
     def _load_sdk(self) -> Dict[str, Any]:
         if self._sdk:
@@ -234,14 +242,36 @@ class BrilliantFrameTransport:
         }
         return self._sdk
 
+    async def _send_message(self, msg_code: int, payload: bytes) -> None:
+        # frame-ble tracks the per-message ack with one shared flag + queue, so concurrent sends (tap and
+        # IMU subscribing at the same time) steal each other's ack and time out ("device didn't respond").
+        if self._send_lock is None:
+            self._send_lock = asyncio.Lock()
+        async with self._send_lock:
+            await self.frame.send_message(msg_code, payload)
+
+    def _lua_target(self) -> Any:
+        """Object exposing send_lua/send_break_signal: FrameMsg (older SDKs) or its FrameBle (frame-msg >= 5)."""
+        if hasattr(self.frame, "send_lua"):
+            return self.frame
+        return getattr(self.frame, "ble", self.frame)
+
     async def connect(self, *, name: Optional[str] = None) -> Dict[str, Any]:
         sdk = self._load_sdk()
         self.frame = sdk["MessageClient"]()
-        try:
-            connected = await self.frame.connect(name=name) if name else await self.frame.connect()
-        except TypeError:
-            connected = await self.frame.connect()
-        connected_name = connected if isinstance(connected, str) else name or getattr(getattr(self.frame, "ble", None), "name", None)
+        ble = getattr(self.frame, "ble", None)
+        if name and ble is not None and hasattr(self.frame, "_handle_data_response"):
+            # frame-msg >= 5 dropped `name` from FrameMsg.connect(); select the device on the BLE
+            # layer and replay the SDK's break/reset/break init sequence ourselves.
+            connected = await ble.connect(name=name, data_response_handler=self.frame._handle_data_response)
+            for signal in ("send_break_signal", "send_reset_signal", "send_break_signal"):
+                await getattr(ble, signal)()
+        else:
+            try:
+                connected = await self.frame.connect(name=name) if name else await self.frame.connect()
+            except TypeError:
+                connected = await self.frame.connect()
+        connected_name = connected if isinstance(connected, str) else name or getattr(ble, "name", None)
         info: Dict[str, Any] = {"connected_name": connected_name}
         for key, lua in {
             "firmware_version": "print(frame.FIRMWARE_VERSION)",
@@ -249,7 +279,7 @@ class BrilliantFrameTransport:
             "battery_percent": "print(frame.battery_level())",
         }.items():
             try:
-                value = await self.frame.send_lua(lua, await_print=True)
+                value = await self._lua_target().send_lua(lua, await_print=True)
                 info[key] = float(value) if key == "battery_percent" and value not in {None, ""} else value
             except Exception:
                 logger.debug("frame_%s_probe_failed", key, exc_info=True)
@@ -258,15 +288,25 @@ class BrilliantFrameTransport:
     async def bootstrap_app(self, lua_path: Path) -> None:
         if self.frame is None:
             raise RuntimeError("Frame is not connected")
-        if hasattr(self.frame, "send_break_signal"):
+        target = self._lua_target()
+        if hasattr(target, "send_break_signal"):
             with contextlib.suppress(Exception):
-                await self.frame.send_break_signal()
+                await target.send_break_signal()
         with contextlib.suppress(Exception):
             await self.frame.print_short_text("O.B.E.O.S loading")
         await self.frame.upload_stdlua_libs(lib_names=["data", "battery", "camera", "code", "plain_text", "tap", "imu", "audio"])
         await self.frame.upload_frame_app(local_filename=str(lua_path))
         self.frame.attach_print_response_handler()
         await self.frame.start_frame_app()
+
+    def is_connected(self) -> bool:
+        if self.frame is None:
+            return False
+        probe = getattr(self.frame, "is_connected", None)
+        try:
+            return bool(probe()) if callable(probe) else True
+        except Exception:
+            return False
 
     async def disconnect(self) -> None:
         if self.frame is None:
@@ -291,7 +331,7 @@ class BrilliantFrameTransport:
             packed = tx(text=text).pack()
         except TypeError:
             packed = tx(text).pack()
-        await self.frame.send_message(FRAME_TEXT_MSG, packed)
+        await self._send_message(FRAME_TEXT_MSG, packed)
 
     async def subscribe_taps(self) -> asyncio.Queue[Any]:
         if self.frame is None:
@@ -299,7 +339,7 @@ class BrilliantFrameTransport:
         sdk = self._load_sdk()
         self._tap_rx = sdk["RxTap"]()
         queue = await self._tap_rx.attach(self.frame)
-        await self.frame.send_message(FRAME_TAP_SUBS_MSG, sdk["TxCode"](value=1).pack())
+        await self._send_message(FRAME_TAP_SUBS_MSG, sdk["TxCode"](value=1).pack())
         return queue
 
     async def unsubscribe_taps(self) -> None:
@@ -307,7 +347,7 @@ class BrilliantFrameTransport:
             return
         sdk = self._load_sdk()
         with contextlib.suppress(Exception):
-            await self.frame.send_message(FRAME_TAP_SUBS_MSG, sdk["TxCode"](value=0).pack())
+            await self._send_message(FRAME_TAP_SUBS_MSG, sdk["TxCode"](value=0).pack())
         if self._tap_rx is not None:
             with contextlib.suppress(Exception):
                 self._tap_rx.detach(self.frame)
@@ -319,7 +359,7 @@ class BrilliantFrameTransport:
         sdk = self._load_sdk()
         self._imu_rx = sdk["RxIMU"](smoothing_samples=5)
         queue = await self._imu_rx.attach(self.frame)
-        await self.frame.send_message(FRAME_IMU_SUBS_MSG, sdk["TxCode"](value=1).pack())
+        await self._send_message(FRAME_IMU_SUBS_MSG, sdk["TxCode"](value=1).pack())
         return queue
 
     async def unsubscribe_imu(self) -> None:
@@ -327,7 +367,7 @@ class BrilliantFrameTransport:
             return
         sdk = self._load_sdk()
         with contextlib.suppress(Exception):
-            await self.frame.send_message(FRAME_IMU_SUBS_MSG, sdk["TxCode"](value=0).pack())
+            await self._send_message(FRAME_IMU_SUBS_MSG, sdk["TxCode"](value=0).pack())
         if self._imu_rx is not None:
             with contextlib.suppress(Exception):
                 self._imu_rx.detach(self.frame)
@@ -339,7 +379,7 @@ class BrilliantFrameTransport:
         sdk = self._load_sdk()
         self._photo_rx = sdk["RxPhoto"](upright=True)
         queue = await self._photo_rx.attach(self.frame)
-        await self.frame.send_message(FRAME_CAPTURE_SETTINGS_MSG, sdk["TxCaptureSettings"](resolution=resolution).pack())
+        await self._send_message(FRAME_CAPTURE_SETTINGS_MSG, sdk["TxCaptureSettings"](resolution=resolution).pack())
         try:
             return bytes(await asyncio.wait_for(queue.get(), timeout=timeout_s))
         finally:
@@ -354,7 +394,7 @@ class BrilliantFrameTransport:
         self._audio_rx = sdk["RxAudio"](streaming=True)
         queue = await self._audio_rx.attach(self.frame)
         chunks: list[bytes] = []
-        await self.frame.send_message(FRAME_AUDIO_SUBS_MSG, sdk["TxCode"](value=1).pack())
+        await self._send_message(FRAME_AUDIO_SUBS_MSG, sdk["TxCode"](value=1).pack())
         deadline = asyncio.get_running_loop().time() + max(1.0, float(timeout_s))
         try:
             while asyncio.get_running_loop().time() < deadline:
@@ -367,7 +407,7 @@ class BrilliantFrameTransport:
                 chunks.append(bytes(chunk))
         finally:
             with contextlib.suppress(Exception):
-                await self.frame.send_message(FRAME_AUDIO_SUBS_MSG, sdk["TxCode"](value=0).pack())
+                await self._send_message(FRAME_AUDIO_SUBS_MSG, sdk["TxCode"](value=0).pack())
             with contextlib.suppress(Exception):
                 self._audio_rx.detach(self.frame)
             self._audio_rx = None
@@ -413,6 +453,7 @@ class HttpFrameHubClient(FrameHubClient):
     hub_url: str = "http://127.0.0.1:8080"
     token: str = ""
     timeout_s: float = 15.0
+    chat_timeout_s: float = 180.0
 
     def __post_init__(self) -> None:
         self.hub_url = str(self.hub_url or "http://127.0.0.1:8080").rstrip("/")
@@ -420,10 +461,10 @@ class HttpFrameHubClient(FrameHubClient):
     def _headers(self) -> Dict[str, str]:
         return {"X-Blackfong-Agent-Token": self.token} if self.token else {}
 
-    async def _post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def _post(self, path: str, payload: Dict[str, Any], *, timeout_s: Optional[float] = None) -> Dict[str, Any]:
         import httpx
 
-        async with httpx.AsyncClient(timeout=self.timeout_s) as client:
+        async with httpx.AsyncClient(timeout=timeout_s or self.timeout_s) as client:
             response = await client.post(f"{self.hub_url}{path}", json=payload, headers=self._headers())
             response.raise_for_status()
             return response.json()
@@ -469,7 +510,12 @@ class HttpFrameHubClient(FrameHubClient):
         return await self._post(f"/api/devices/{device_id}/sensors/{route}", {"mode": mode, "consent": consent})
 
     async def post_chat(self, message: str, *, modality: str, context: Dict[str, Any]) -> Dict[str, Any]:
-        return await self._post("/api/frame/chat", {"message": message, "modality": modality, "context": context})
+        # A local-LLM D.A.I.S.E turn routinely takes longer than the 15 s used for telemetry posts.
+        return await self._post(
+            "/api/frame/chat",
+            {"message": message, "modality": modality, "context": context},
+            timeout_s=self.chat_timeout_s,
+        )
 
     async def status_card(self) -> Dict[str, Any]:
         try:
@@ -513,9 +559,17 @@ class FrameBridgeService:
     heartbeat_interval_s: float = 20.0
     audio_timeout_s: float = 8.0
     capture_artifacts: bool = False
+    imu_event_interval_s: float = 5.0
+    gesture_repeat_s: float = 1.0
     _connected_info: Dict[str, Any] = field(default_factory=dict)
+    _last_imu_event_at: float = float("-inf")
+    _last_gesture_at: float = float("-inf")
+    _last_gesture_action: Optional[str] = None
     _tap_to_talk_active: bool = False
     _running: bool = False
+    reply_hold_s: float = 20.0
+    _last_reply_text: str = ""
+    _last_reply_at: float = float("-inf")
 
     async def connect(self) -> Dict[str, Any]:
         self._connected_info = await self.transport.connect(name=self.frame_name)
@@ -549,6 +603,7 @@ class FrameBridgeService:
             asyncio.create_task(self._imu_loop()),
             asyncio.create_task(self._heartbeat_loop()),
             asyncio.create_task(self._live_stream_loop()),
+            asyncio.create_task(self._link_watchdog()),
         ]
         try:
             await asyncio.gather(*tasks)
@@ -582,7 +637,11 @@ class FrameBridgeService:
         payload = build_frame_tap_payload(tap_count, device_id=self.device_id, session_id=self.session_id)
         await self.hub.post_frame_event("frame_tap_event", payload, confidence=0.94, session_id=self.session_id)
         intent = payload["intent"]
-        if intent == "status_card":
+        if intent == "status_card" and self._last_reply_text and time.monotonic() - self._last_reply_at < self.reply_hold_s:
+            # Keep a fresh D.A.I.S.E reply readable: a single tap (often a stray one from head movement)
+            # re-shows the reply instead of replacing it with the status card.
+            await self.send_display("D.A.I.S.E", self._last_reply_text)
+        elif intent == "status_card":
             status = await self.hub.status_card()
             await self.send_display(str(status.get("title") or "O.B.E.O.S"), str(status.get("body") or "Frame online"))
         elif intent == "tap_to_talk":
@@ -595,10 +654,22 @@ class FrameBridgeService:
         pitch = float(getattr(imu_update, "pitch", 0.0) if not isinstance(imu_update, dict) else imu_update.get("pitch", 0.0))
         roll = float(getattr(imu_update, "roll", 0.0) if not isinstance(imu_update, dict) else imu_update.get("roll", 0.0))
         heading = getattr(imu_update, "compass", None) if not isinstance(imu_update, dict) else imu_update.get("heading", imu_update.get("compass"))
+        if not isinstance(heading, (int, float)):
+            heading = None  # frame-msg >= 5 reports compass as raw magnetometer (x, y, z), not a heading
         payload = build_frame_imu_payload(pitch=pitch, roll=roll, heading=heading, device_id=self.device_id)
-        await self.hub.post_frame_event("frame_imu_observation", payload, confidence=0.82, session_id=self.session_id)
-        if payload.get("gesture"):
-            await self.hub.post_gesture(payload["gesture"])
+        # Frame streams IMU at ~10 Hz and the hub's event log is append-only: forward observations at most
+        # every imu_event_interval_s, and a held gesture at most every gesture_repeat_s (immediately on change).
+        now = time.monotonic()
+        gesture = payload.get("gesture")
+        action = gesture.get("action") if gesture else None
+        changed = action != self._last_gesture_action
+        if changed or now - self._last_imu_event_at >= self.imu_event_interval_s:
+            self._last_imu_event_at = now
+            await self.hub.post_frame_event("frame_imu_observation", payload, confidence=0.82, session_id=self.session_id)
+        if gesture and (changed or now - self._last_gesture_at >= self.gesture_repeat_s):
+            self._last_gesture_at = now
+            await self.hub.post_gesture(gesture)
+        self._last_gesture_action = action
         return payload
 
     async def _tap_loop(self) -> None:
@@ -606,7 +677,16 @@ class FrameBridgeService:
         try:
             while True:
                 tap_count = await queue.get()
-                await self.handle_tap(int(tap_count or 1))
+                try:
+                    await self.handle_tap(int(tap_count or 1))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    # A slow or failing hub turn must not tear down the BLE link; the watchdog
+                    # handles genuine disconnects.
+                    logger.exception("frame_tap_handling_failed")
+                    with contextlib.suppress(Exception):
+                        await self.transport.send_text(compact_frame_text("D.A.I.S.E", f"Hub busy: {type(exc).__name__}"))
         finally:
             await self.transport.unsubscribe_taps()
 
@@ -615,7 +695,12 @@ class FrameBridgeService:
         try:
             while True:
                 imu_update = await queue.get()
-                await self.handle_imu(imu_update)
+                try:
+                    await self.handle_imu(imu_update)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.debug("frame_imu_forward_failed", exc_info=True)
         finally:
             await self.transport.unsubscribe_imu()
 
@@ -629,20 +714,55 @@ class FrameBridgeService:
                 git_tag=self._connected_info.get("git_tag"),
                 battery_percent=self._connected_info.get("battery_percent"),
             )
-            await self.hub.post_device_report(self.device_id, report)
+            try:
+                await self.hub.post_device_report(self.device_id, report)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("frame_heartbeat_failed (hub unreachable?)", exc_info=True)
             await asyncio.sleep(max(5.0, float(self.heartbeat_interval_s)))
 
-    async def _live_stream_loop(self) -> None:
-        async for event in self.hub.iter_live_events():
-            event_type = str(event.get("event") or "")
-            data = event.get("data") or {}
-            if event_type == "notification_created":
-                await self.send_display(str(data.get("title") or "Notification"), str(data.get("message") or data.get("body") or ""))
-            elif event_type == "cognition_fault":
-                await self.send_display("Thoughtglass", str(data.get("message") or data.get("code") or "Cognition fault"))
-            elif event_type == "chat_complete":
-                result = data.get("result") or {}
-                await self.send_display("D.A.I.S.E", str(result.get("response") or data.get("response") or "Done"))
+    async def _link_watchdog(self, interval_s: float = 5.0) -> None:
+        """End run() when the BLE link drops (out of range, asleep) so a supervisor can reconnect."""
+        probe = getattr(self.transport, "is_connected", None)
+        if not callable(probe):
+            return
+        while True:
+            await asyncio.sleep(interval_s)
+            if not probe():
+                raise ConnectionError("Brilliant Frame BLE link lost")
+
+    async def _live_stream_loop(self, *, retry_s: float = 5.0) -> None:
+        # Hub restarts must not drop the glasses: reconnect the SSE feed instead of ending run().
+        while True:
+            try:
+                async for event in self.hub.iter_live_events():
+                    await self._handle_live_event(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("frame_live_stream_lost; retrying in %.0fs", retry_s, exc_info=True)
+            await asyncio.sleep(retry_s)
+
+    async def _handle_live_event(self, event: Dict[str, Any]) -> None:
+        event_type = str(event.get("event") or "")
+        data = event.get("data") or {}
+        if event_type == "notification_created":
+            await self.send_display(str(data.get("title") or "Notification"), str(data.get("message") or data.get("body") or ""))
+        elif event_type == "cognition_fault":
+            await self.send_display("Thoughtglass", str(data.get("message") or data.get("code") or "Cognition fault"))
+        elif event_type == "chat_complete":
+            result = data.get("result") or {}
+            text = str(result.get("response") or data.get("response") or "Done")
+            # Our own Frame turn already put this reply on the lens; the hub echoes it on the live feed.
+            if text == self._last_reply_text and time.monotonic() - self._last_reply_at < 120:
+                return
+            await self.show_reply(text)
+
+    async def show_reply(self, text: str) -> None:
+        self._last_reply_text = text
+        self._last_reply_at = time.monotonic()
+        await self.send_display("D.A.I.S.E", text)
 
     async def _run_tap_to_talk(self) -> None:
         await self.hub.set_sensor_mode(
@@ -666,17 +786,30 @@ class FrameBridgeService:
             session_id=self.session_id,
             tags=["frame", "audio", "tap_to_talk"],
         )
+        await self.send_display("Transcribing", "One moment")
         transcript = await self._transcribe_audio(audio)
         if not transcript:
             await self.send_display("D.A.I.S.E", "I did not catch that.")
             return
+        await self.send_display("Thinking", f"You: {transcript}")
         response = await self.hub.post_chat(
             transcript,
-            modality="voice",
-            context={"input_origin": "frame", "device_id": self.device_id, "session_id": self.session_id},
+            # Already transcribed: "text" goes straight to D.A.I.S.E. "voice" re-entered the whole
+            # orchestrator through the voice agent (two pipeline passes + PC-side TTS), measured at
+            # 25 s warm / 49 s cold versus ~12-16 s / ~20 s on BLACKFONG's CPU-only Ollama.
+            modality="text",
+            context={
+                "input_origin": "frame",
+                "input_channel": "voice_transcript",
+                "device_id": self.device_id,
+                "session_id": self.session_id,
+                "push_to_talk": True,  # the double-tap is the operator's explicit wake gesture
+                "analysis_mode": "fast",  # D.A.I.S.E still promotes coding/deep questions itself
+                "reply_char_budget": FRAME_REPLY_CHAR_BUDGET,
+            },
         )
         result = response.get("result") or response
-        await self.send_display("D.A.I.S.E", str(result.get("response") or result.get("message") or "Done"))
+        await self.show_reply(str(result.get("response") or result.get("message") or "Done"))
 
     async def _run_look_and_ask(self) -> None:
         await self.hub.set_sensor_mode(
@@ -705,10 +838,16 @@ class FrameBridgeService:
         response = await self.hub.post_chat(
             "Use the latest Brilliant Frame photo as visual context and tell me what matters.",
             modality="vision",
-            context={"input_origin": "frame", "device_id": self.device_id, "session_id": self.session_id, "frame_photo": payload},
+            context={
+                "input_origin": "frame",
+                "device_id": self.device_id,
+                "session_id": self.session_id,
+                "frame_photo": payload,
+                "reply_char_budget": FRAME_REPLY_CHAR_BUDGET,
+            },
         )
         result = response.get("result") or response
-        await self.send_display("D.A.I.S.E", str(result.get("response") or result.get("message") or "Photo captured"))
+        await self.show_reply(str(result.get("response") or result.get("message") or "Photo captured"))
 
     def _media_payload(self, modality: str, data: bytes, *, media_type: str, artifact_name: str) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -739,6 +878,11 @@ class FrameBridgeService:
     async def _transcribe_audio(self, pcm16_8khz: bytes) -> str:
         if not pcm16_8khz:
             return ""
+        # Whisper is CPU-bound: keep it off the event loop so BLE notifications keep flowing.
+        return await asyncio.to_thread(self._transcribe_audio_sync, pcm16_8khz)
+
+    def _transcribe_audio_sync(self, pcm16_8khz: bytes) -> str:
+        global _WHISPER_MODEL
         try:
             from faster_whisper import WhisperModel
         except ImportError:
@@ -752,8 +896,17 @@ class FrameBridgeService:
                 wav.setsampwidth(2)
                 wav.setframerate(8000)
                 wav.writeframes(pcm16_8khz)
-            model = WhisperModel("base.en", device="cpu", compute_type="int8")
-            segments, _info = model.transcribe(str(wav_path))
+            if _WHISPER_MODEL is None:  # load once per bridge process, not per utterance
+                _WHISPER_MODEL = WhisperModel("base.en", device="cpu", compute_type="int8")
+            # Prime Whisper with the operator's vocabulary; otherwise "hey Blackfong" comes out as
+            # "hey black fawn". Whisper does not adapt to a voice over time, so this is the lever.
+            segments, _info = _WHISPER_MODEL.transcribe(
+                str(wav_path),
+                language="en",
+                initial_prompt=FRAME_WHISPER_PROMPT,
+                hotwords="Blackfong D.A.I.S.E O.B.E.O.S Thoughtglass",
+                vad_filter=True,
+            )
             return " ".join(segment.text.strip() for segment in segments if segment.text).strip()
         except Exception:
             logger.exception("frame_audio_transcription_failed")

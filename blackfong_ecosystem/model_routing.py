@@ -365,7 +365,9 @@ class OllamaRoutingChatBackend(OllamaChatBackend):
     def _model_chain(self, options: Dict[str, Any]) -> List[str]:
         override = options.get("model")
         if override:
-            return [str(override)]
+            # An explicit model may name its own fallbacks (e.g. display_model -> daise_model).
+            extra = [str(item) for item in (options.get("model_fallbacks") or []) if item and str(item) != str(override)]
+            return [str(override), *extra]
         if options.get("disable_chain_fallbacks"):
             return [self.model]
         return [self.model, *self.fallback_models]
