@@ -4,7 +4,7 @@ BLACKFONG holds the Bluetooth LE link to the original Brilliant Labs Frame glass
 D.A.I.S.E hub. The bridge runs **natively on Windows**, because Docker on Windows cannot reach Bluetooth LE.
 
 ```
-Frame glasses ──BLE──> BLACKFONG: tools\frame_server.ps1 → blackfong frame agent ──HTTP──> D.A.I.S.E hub (:8080)
+Frame glasses ──BLE──> BLACKFONG: tools\frame_server.ps1 → blackfong frame agent ──HTTP──> D.A.I.S.E hub (127.0.0.1:8088)
                                                                                               │
 iPhone 12 / iPhone XS Max / Galaxy ──Tailscale──> https://blackfong.tail12c001.ts.net:8443 ──┘
 ```
@@ -24,6 +24,19 @@ D.A.I.S.E replies, notifications and cognition faults from the hub are pushed to
 
 The scheduled task **OBEOS Frame Bridge** starts `tools\frame_server.ps1` at logon. It reconnects with
 backoff (5 s up to 60 s) when the glasses sleep, go out of range, or Bluetooth is off.
+
+It also keeps the hub up, checking it every 15 s even while the glasses are connected:
+
+- **No hub running:** it starts `blackfong hud` on 127.0.0.1:8088, loopback only (measured: back in about 34 s).
+- **A hub it started stops answering for 3 minutes:** it restarts that hub.
+- **A hub started some other way:** it never kills it, and only logs that it isn't answering.
+
+Hub output goes to `data\logs\hud.out.log` and `hud.err.log`, with the previous run kept as `*.prev.log`.
+Pass `-NoHub` to manage the hub yourself.
+
+When you tap to talk, the lens shows "Mic starting", then "Speak now" once the mic is actually recording.
+Start talking at "Speak now", or the first word is lost. On connect, the bridge loads Whisper and wakes the
+lens model in the background, so the first question doesn't wait about 15 s for them to load.
 
 ```powershell
 Start-ScheduledTask -TaskName 'OBEOS Frame Bridge'
@@ -80,12 +93,11 @@ Benchmark, 2026-12-18, warm turns with the lens budget:
 
 ## Gotchas
 
-- **Don't use `127.0.0.1:8080` for the hub.** EarthGlass's Docker web container publishes `127.0.0.1:8080`
-  and wins that address, so anything sent there gets EarthGlass 404s. `frame_server.ps1` uses this
-  machine's Tailscale IP by default.
-- **`tailscale serve` can't proxy to the machine's own Tailscale IP** (502), so `:8443` currently points
-  at the LAN address `192.168.1.196:8080`. If DHCP changes that address, update it or move the hub to a
-  dedicated loopback port.
+- **The hub is loopback-only on port 8088.** EarthGlass's Docker web container holds `127.0.0.1:8080`, and
+  `tailscale serve` can't proxy to the machine's own Tailscale IP (502). So `frame_server.ps1` runs the hub on
+  `127.0.0.1:8088`, and `:8443` is `tailscale serve --bg --https=8443 http://127.0.0.1:8088`. Nothing listens on
+  the LAN. The desktop "Open HUD" buttons still open `127.0.0.1:8080` (EarthGlass) on this machine; that's
+  tracked on the status board.
 - **"Bluetooth radio is not powered on"** in the log: turn Bluetooth on (Win+A). The task picks up
   within 60 s.
 - **Frame not found**: wake the glasses (tap, or take them off the charger). If another phone app (Noa)

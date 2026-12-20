@@ -58,7 +58,9 @@ class FakeTransport:
     async def request_photo(self, *, resolution: int = 720, timeout_s: float = 12.0) -> bytes:
         return b"\xff\xd8frame-photo\xff\xd9"
 
-    async def collect_audio_phrase(self, *, timeout_s: float = 8.0) -> bytes:
+    async def collect_audio_phrase(self, *, timeout_s: float = 8.0, on_started=None) -> bytes:
+        if on_started is not None:
+            await on_started()
         return b""
 
 
@@ -233,7 +235,9 @@ def test_frame_bridge_survives_hub_restart_without_dropping_the_glasses():
 
 def test_frame_tap_to_talk_sends_transcript_as_fast_text_with_lens_budget():
     class TalkingTransport(FakeTransport):
-        async def collect_audio_phrase(self, *, timeout_s: float = 8.0) -> bytes:
+        async def collect_audio_phrase(self, *, timeout_s: float = 8.0, on_started=None) -> bytes:
+            if on_started is not None:
+                await on_started()
             return b"\x00\x01" * 400
 
     hub = FakeHub()
@@ -272,6 +276,78 @@ def test_frame_reply_stays_on_lens_through_stray_taps_and_is_not_shown_twice():
 
     assert transport.texts[-1] == "D.A.I.S.E\nFrame answer"
     assert not any(t.startswith("O.B.E.O.S\nHealth") for t in transport.texts)
+
+
+def test_frame_reply_is_drawn_once_when_live_feed_beats_the_chat_response():
+    hub = FakeHub()
+    transport = FakeTransport()
+    service = FrameBridgeService(hub=hub, transport=transport)
+
+    async def _race() -> None:
+        # chat_complete arrives on the SSE feed before our own POST returns the same reply
+        await service._handle_live_event({"event": "chat_complete", "data": {"result": {"response": "It's 3:11 PM."}}})
+        await service.show_reply("It's 3:11 PM.")
+        await service.show_reply("A different answer")
+
+    asyncio.run(_race())
+
+    assert transport.texts.count("D.A.I.S.E\nIt's 3:11 PM.") == 1
+    assert transport.texts[-1] == "D.A.I.S.E\nA different answer"
+
+
+def test_each_bridge_run_gets_its_own_daise_conversation():
+    first = FrameBridgeService(hub=FakeHub(), transport=FakeTransport())
+    pinned = FrameBridgeService(hub=FakeHub(), transport=FakeTransport(), session_id="frame-session-test")
+
+    assert first.session_id.startswith("frame-") and first.session_id != "frame-session"
+    assert pinned.session_id == "frame-session-test"  # an explicit id is kept
+
+
+def test_tap_to_talk_says_speak_now_only_after_the_mic_is_live():
+    class MicTransport(FakeTransport):
+        async def collect_audio_phrase(self, *, timeout_s: float = 8.0, on_started=None) -> bytes:
+            self.texts.append("<mic on>")
+            if on_started is not None:
+                await on_started()
+            return b""
+
+    transport = MicTransport()
+    service = FrameBridgeService(hub=FakeHub(), transport=transport)
+    asyncio.run(service._run_tap_to_talk())
+
+    order = transport.texts
+    assert order.index("Listening\nMic starting") < order.index("<mic on>") < order.index("Listening\nSpeak now")
+
+
+def test_frame_bridge_skips_model_warm_up_unless_enabled(monkeypatch):
+    import blackfong_ecosystem.frame_bridge as fb
+
+    loads = []
+    monkeypatch.setattr(fb, "_load_whisper_model", lambda: loads.append("whisper"))
+    service = FrameBridgeService(hub=FakeHub(), transport=FakeTransport())
+
+    assert service.warm_up_models is False  # tests and one-shot CLI runs never load models
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json):
+            loads.append((url.rsplit("/", 2)[-2:], json["model"], json["keep_alive"]))
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    asyncio.run(service._warm_up())
+
+    assert loads[0] == "whisper"
+    assert loads[1][0] == ["api", "generate"] and loads[1][2] == "30m"
 
 
 def test_frame_bridge_throttles_10hz_imu_stream_and_accepts_raw_compass_tuple():

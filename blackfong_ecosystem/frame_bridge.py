@@ -10,7 +10,7 @@ import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Optional, Protocol
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,18 @@ FRAME_TAP_SUBS_MSG = 0x10
 FRAME_IMU_SUBS_MSG = 0x40
 
 _WHISPER_MODEL: Any = None
+
+
+def _load_whisper_model() -> Any:
+    """Load faster-whisper once per bridge process, not per utterance."""
+    global _WHISPER_MODEL
+    if _WHISPER_MODEL is None:
+        from faster_whisper import WhisperModel
+
+        _WHISPER_MODEL = WhisperModel("base.en", device="cpu", compute_type="int8")
+    return _WHISPER_MODEL
+
+
 FRAME_REPLY_CHAR_BUDGET = 220  # matches compact_frame_text(); the lens shows ~4 short lines
 FRAME_WHISPER_PROMPT = (
     "Hey Blackfong. Talking to D.A.I.S.E on O.B.E.O.S through Brilliant Frame glasses. "
@@ -193,7 +205,9 @@ class FrameTransport(Protocol):
     async def request_photo(self, *, resolution: int = 720, timeout_s: float = 12.0) -> bytes:
         ...
 
-    async def collect_audio_phrase(self, *, timeout_s: float = 8.0) -> bytes:
+    async def collect_audio_phrase(
+        self, *, timeout_s: float = 8.0, on_started: Optional[Callable[[], Awaitable[None]]] = None
+    ) -> bytes:
         ...
 
 
@@ -387,7 +401,9 @@ class BrilliantFrameTransport:
                 self._photo_rx.detach(self.frame)
             self._photo_rx = None
 
-    async def collect_audio_phrase(self, *, timeout_s: float = 8.0) -> bytes:
+    async def collect_audio_phrase(
+        self, *, timeout_s: float = 8.0, on_started: Optional[Callable[[], Awaitable[None]]] = None
+    ) -> bytes:
         if self.frame is None:
             raise RuntimeError("Frame is not connected")
         sdk = self._load_sdk()
@@ -395,6 +411,9 @@ class BrilliantFrameTransport:
         queue = await self._audio_rx.attach(self.frame)
         chunks: list[bytes] = []
         await self._send_message(FRAME_AUDIO_SUBS_MSG, sdk["TxCode"](value=1).pack())
+        if on_started is not None:
+            # Only now is the mic live; prompting earlier cut off the first word ("What time" -> "Time").
+            await on_started()
         deadline = asyncio.get_running_loop().time() + max(1.0, float(timeout_s))
         try:
             while asyncio.get_running_loop().time() < deadline:
@@ -555,7 +574,10 @@ class FrameBridgeService:
     device_id: str = "frame"
     label: str = "Brilliant Frame"
     frame_name: Optional[str] = None
-    session_id: str = "frame-session"
+    # Empty = a new D.A.I.S.E conversation per bridge run (each time the glasses connect). One
+    # permanent "frame-session" let a small model copy stale answers from days-old history, e.g.
+    # repeating an earlier wrong "4:00 PM" instead of the clock it was given.
+    session_id: str = ""
     heartbeat_interval_s: float = 20.0
     audio_timeout_s: float = 8.0
     capture_artifacts: bool = False
@@ -570,6 +592,11 @@ class FrameBridgeService:
     reply_hold_s: float = 20.0
     _last_reply_text: str = ""
     _last_reply_at: float = float("-inf")
+    warm_up_models: bool = False  # the real bridge (run_frame_agent) turns this on
+
+    def __post_init__(self) -> None:
+        if not self.session_id:
+            self.session_id = f"frame-{time.strftime('%Y%m%d-%H%M%S')}"
 
     async def connect(self) -> Dict[str, Any]:
         self._connected_info = await self.transport.connect(name=self.frame_name)
@@ -605,11 +632,13 @@ class FrameBridgeService:
             asyncio.create_task(self._live_stream_loop()),
             asyncio.create_task(self._link_watchdog()),
         ]
+        # Not part of the gather: warm-up finishing (or failing) must not end the bridge.
+        warm_up = asyncio.create_task(self._warm_up()) if self.warm_up_models else None
         try:
             await asyncio.gather(*tasks)
         finally:
             self._running = False
-            for task in tasks:
+            for task in tasks + ([warm_up] if warm_up else []):
                 task.cancel()
             await self.disconnect()
 
@@ -760,9 +789,34 @@ class FrameBridgeService:
             await self.show_reply(text)
 
     async def show_reply(self, text: str) -> None:
+        # The hub's live feed can deliver chat_complete before our own POST returns; whichever
+        # arrives second must not redraw the same reply.
+        if text == self._last_reply_text and time.monotonic() - self._last_reply_at < 10:
+            return
         self._last_reply_text = text
         self._last_reply_at = time.monotonic()
         await self.send_display("D.A.I.S.E", text)
+
+    async def _warm_up(self) -> None:
+        """Load Whisper and the lens model while the operator is still putting the glasses on, so
+        the first question doesn't pay ~10 s of model loading. Best effort: failures only log."""
+        try:
+            await asyncio.to_thread(_load_whisper_model)
+        except Exception:
+            logger.warning("frame_whisper_warmup_failed", exc_info=True)
+        try:
+            from blackfong_ecosystem.config import chat_settings
+
+            model = str(getattr(chat_settings, "display_model", "") or chat_settings.daise_model).strip()
+            base = str(getattr(chat_settings, "ollama_url", "") or "http://127.0.0.1:11434").rstrip("/")
+            if model:
+                import httpx
+
+                async with httpx.AsyncClient(timeout=60.0) as client:
+                    # A prompt-less generate loads the model and keeps it resident.
+                    await client.post(f"{base}/api/generate", json={"model": model, "keep_alive": "30m"})
+        except Exception:
+            logger.warning("frame_model_warmup_failed", exc_info=True)
 
     async def _run_tap_to_talk(self) -> None:
         await self.hub.set_sensor_mode(
@@ -771,8 +825,12 @@ class FrameBridgeService:
             mode="tap_to_talk",
             consent={"approved": True, "level": 1, "reason": "operator_double_tap"},
         )
-        await self.send_display("Listening", "Speak now")
-        audio = await self.transport.collect_audio_phrase(timeout_s=self.audio_timeout_s)
+        await self.send_display("Listening", "Mic starting")
+
+        async def _mic_live() -> None:
+            await self.send_display("Listening", "Speak now")
+
+        audio = await self.transport.collect_audio_phrase(timeout_s=self.audio_timeout_s, on_started=_mic_live)
         await self.hub.set_sensor_mode(
             self.device_id,
             active=False,
@@ -896,8 +954,7 @@ class FrameBridgeService:
                 wav.setsampwidth(2)
                 wav.setframerate(8000)
                 wav.writeframes(pcm16_8khz)
-            if _WHISPER_MODEL is None:  # load once per bridge process, not per utterance
-                _WHISPER_MODEL = WhisperModel("base.en", device="cpu", compute_type="int8")
+            _load_whisper_model()
             # Prime Whisper with the operator's vocabulary; otherwise "hey Blackfong" comes out as
             # "hey black fawn". Whisper does not adapt to a voice over time, so this is the lever.
             segments, _info = _WHISPER_MODEL.transcribe(
@@ -934,5 +991,6 @@ async def run_frame_agent(
         label=label,
         frame_name=frame_name,
         capture_artifacts=capture_artifacts,
+        warm_up_models=not once,
     )
     await service.run(once=once)
