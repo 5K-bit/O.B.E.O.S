@@ -27,7 +27,9 @@ not, it goes in the parking lot.
 | Area | State |
 |---|---|
 | Canonical checkout | `Documents/Projects 2026/O.B.E.O.S (official …)`, branch `stabilize/pass1-setpoint` |
-| Setpoint + Frame follow-up work | **Committed** as 6 commits on `stabilize/pass1-setpoint` (submodule pins, events, D.A.I.S.E. runtime, Frame, platform, docs). PR pending |
+| Setpoint + Frame follow-up work | **PR #20 open**: 6 commits on `stabilize/pass1-setpoint`, rebased on #18. Full suite on BLACKFONG **894 passed, 1 skipped** (2026-12-20) |
+| Parked for Pass 2 | Short-follow-up context experiment (skipped memories/continuity for "what do you mean by that?"). It broke 14 tests and dropped all continuity, so it was reverted. Kept as `obeos-wip-backups/pass2-experiment-short-followup-context.patch` |
+| Git identity | The repo-local `Codex <codex@local>` override is removed. Commits now use `5K` |
 | Hub exposure | Fixed in code: `frame_server.ps1` runs the hub on **127.0.0.1:8088** only, with Tailscale `:8443` meant to forward there. **Not live yet**: the hub still running from before listens on 0.0.0.0:8080, and `:8443` still points at the LAN address `192.168.1.196:8080` |
 | PR #18 test-suite hygiene | **Merged** 2026-12-20 |
 | Old October clone `C:\Users\New User\O.B.E.O.S` | Nothing on the machine uses it. Its unique edits are saved in `obeos-wip-backups/old-clone-oct-*`. Still on disk (it also hosts the `obeos-evidence` worktree) |
@@ -38,7 +40,7 @@ not, it goes in the parking lot.
 
 ## Open threads, in priority order
 
-1. **Open the Pass 1 PR**, merge it, and fast-forward local `main`.
+1. **Merge PR #20** once CI is green, then fast-forward local `main`.
 2. **Apply the hub change live.** Restart the Frame task and hub on 127.0.0.1:8088, then run
    `tailscale serve --bg --https=8443 http://127.0.0.1:8088`.
 3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
