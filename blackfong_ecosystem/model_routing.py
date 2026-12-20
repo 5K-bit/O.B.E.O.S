@@ -255,9 +255,9 @@ def model_chain_for_agent(agent_name: Optional[str], response_mode: str) -> List
 def backend_options_for_context(context: Dict[str, Any], agent_name: str = "jarvis") -> Dict[str, Any]:
     """Ollama option bundle for the active response mode."""
     if agent_name.lower() in {"daise", "jarvis"}:
-        # Mode must not shorten natural conversation. Latency comes from streaming
-        # and bounded retrieval, while a generous ceiling still limits runaway output.
-        return {
+        # Response-mode retrieval may compact context, but it must not shorten
+        # D.A.I.S.E.'s natural conversation budget or switch its configured model.
+        options = {
             "mode": "standard", "timeout": chat_settings.standard_timeout,
             "max_attempts": 1, "retry_read_timeout": False,
             "num_predict": chat_settings.daise_num_predict,
@@ -265,6 +265,9 @@ def backend_options_for_context(context: Dict[str, Any], agent_name: str = "jarv
             "keep_alive": chat_settings.standard_keep_alive,
             "think": False,
         }
+        if chat_settings.daise_backend == "ollama":
+            options["num_gpu"] = chat_settings.daise_num_gpu
+        return options
     mode = normalize_response_mode(context.get("analysis_mode") or context.get("response_mode"))
     is_deep = mode == "deep" or bool(context.get("long_running_task"))
     if is_deep:

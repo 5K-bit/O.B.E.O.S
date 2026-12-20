@@ -3921,8 +3921,53 @@ def test_jarvis_infers_terse_scope_followup_guidance_from_prompt_context() -> No
     combined = "\n".join(str(item.get("content") or "") for item in messages)
     assert "Follow-up continuity for this turn" in combined
     assert "Active specialist lane for this turn" in combined
+    assert combined.count("Last stable assistant context:") == 1
+    assert combined.count("Last selected specialist: coding.") == 1
     assert prompt_metrics["followup_continuity_guidance"] is True
     assert prompt_metrics["specialist_continuity_guidance"] is True
+    assert prompt_metrics["prompt_context_sections_deduplicated"] == [
+        "Conversation continuity",
+        "Specialist continuity",
+    ]
+
+
+def test_jarvis_compacts_grounded_stance_and_keeps_active_work_fact() -> None:
+    agent = JARVISAgent(chat_backend=HeuristicChatBackend(), fallback_backend=HeuristicChatBackend())
+    messages, prompt_metrics = agent._build_chat_messages(
+        "What do you think about our plan?",
+        {
+            "analysis_mode": "standard",
+            "memory_context": {
+                "prompt_context": (
+                    "Operator profile:\n"
+                    "- Preferred operator name: Mira.\n"
+                    "- Operator role: system owner.\n\n"
+                    "Conversational stance:\n"
+                    "- Address the operator naturally as Mira when it fits the moment.\n"
+                    "- Keep in mind the operator is the system owner.\n"
+                    "- Current shared focus: response latency and grounded continuity.\n"
+                    "- Broad conversation frame: broad.\n"
+                    "- For open-ended project/system questions, stay anchored in current shared focus."
+                ),
+                "grounded_conversation_answer": {
+                    "answer": "We are tightening response latency while preserving grounded continuity.",
+                    "kind": "broad",
+                },
+                "session_messages": [],
+                "prompt_metrics": {},
+                "memory_profile": {"prompt_mode": "standard"},
+            },
+        },
+    )
+
+    combined = "\n".join(str(item.get("content") or "") for item in messages)
+    assert "Preferred operator name: Mira." in combined
+    assert "Operator role: system owner." in combined
+    assert combined.count("Current shared focus: response latency and grounded continuity.") == 1
+    assert "Address the operator naturally as Mira" not in combined
+    assert "Keep in mind the operator is the system owner." not in combined
+    assert prompt_metrics["prompt_context_sections_deduplicated"] == []
+    assert prompt_metrics["prompt_context_sections_compacted"] == ["Conversational stance"]
 
 
 def test_conversation_memory_structural_followup_flags_cover_short_natural_turns(tmp_path: Path) -> None:

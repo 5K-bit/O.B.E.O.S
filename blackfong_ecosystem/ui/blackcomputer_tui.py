@@ -599,6 +599,13 @@ class BlackcomputerTUIApp(App):
         final_response = result.get("response", "No response")
         if stream_lines:
             final_response = "".join(stream_lines) or final_response
+        if chat_payload.get("status") == "error" or result.get("backend_error"):
+            error = str(chat_payload.get("error") or result.get("backend_error") or result.get("error") or "Chat failed")
+            partial = "".join(stream_lines).strip()
+            final_response = (
+                f"{partial}\n\n[Incomplete reply: {error}]"
+                if partial else f"I couldn't complete this reply: {error}"
+            )
         self._write("chat_log", f"[{self.active_agent}] {final_response}")
         if result.get("file_workflow"):
             self._write_json("files_log", result["file_workflow"])

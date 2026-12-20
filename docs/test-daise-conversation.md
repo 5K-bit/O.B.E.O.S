@@ -1,110 +1,37 @@
-# Testing whether D.A.I.S.E actually converses
+# D.A.I.S.E. live conversation acceptance
 
-The deterministic-template layer that used to answer greetings, check-ins and reflections
-before any model ran is now demoted to prompt evidence: the model writes every reply, and the
-clock, service status and work ledger are handed to it as facts rather than returned as the
-answer. That change is landed and gated by CI. What CI cannot test is whether it works against
-a real model, because no automated check runs a model backend. This is that test.
+Automated tests can verify routing and failure handling, but they cannot judge whether a real local model converses well on the target computer. This procedure exercises the shared operator chat path used by Workspace, Earth, and HUD.
 
-## 1. Is your checkout already current?
+## Current configured path
 
-```bash
-cd ~/O.B.E.O.S          # your checkout
-git fetch origin agent/integration-stabilization-v0.9
-git log --oneline HEAD..origin/agent/integration-stabilization-v0.9
+The default D.A.I.S.E. route is Ollama with `llama3.2:3b` at `http://localhost:11434`. The dedicated llama.cpp configuration is dormant unless `BLACKFONG_DAISE_BACKEND=llamacpp` is selected. Do not start or evaluate a different model by assuming it is the configured route; inspect `BLACKFONG_DAISE_BACKEND`, `BLACKFONG_DAISE_MODEL`, and `BLACKFONG_OLLAMA_URL` first.
+
+## Before the conversation
+
+From the repository root in PowerShell:
+
+```powershell
+& .\.venv\Scripts\python.exe -m tools.probe_daise_conversation
 ```
 
-**Nothing printed → you already have it.** Skip to step 3. Branch head `f4a9ce7` is a merge
-from 2026-10-24 that already contains both conversational commits, so a machine synced since
-then is current.
+The probe checks the configured backend and confirms the configured model is served before it sends any turns. A failing preflight means the conversation result would not represent the selected model. Start or repair the configured local service, then retry. Do not use `--force` for acceptance.
 
-## 2. Only if step 1 printed commits
+The probe streams five turns through a fresh detached acceptance session, keeping them out of the active shared transcript while retaining event evidence. It records first-token, prompt-evaluation, generation, and completion latency. It checks repeated greetings, a system fact, a grounded OBEOS question, and a short follow-up. Use `--analysis-mode fast` to evaluate that mode; Standard is the default. Use the normal Workspace chat for the operator quality sign-off after the probe passes.
 
-```bash
-git checkout agent/integration-stabilization-v0.9
-git merge origin/agent/integration-stabilization-v0.9
+The probe requires every turn to report the configured provider, exact model, and `live_model` response path. A fallback or incomplete response is an acceptance failure even when the shared service remains available.
 
-# Eight submodule pins moved, EarthGlass among them. `git pull` alone leaves them
-# behind, which would run the globe and chat panel from stale built assets.
-git submodule update --init --recursive
+## Pass criteria
 
-# The Earth client is TypeScript; the panel you type into is a build artefact.
-pnpm --dir EarthGlass/obeos-earth build
-```
+- All turns complete through the configured provider and model; no heuristic, deterministic substitute, or backend error is counted as a model reply.
+- The repeated greeting receives a natural answer and does not repeat a fixed canned response.
+- The time answer is accurate and expressed naturally.
+- The OBEOS question is useful and the short follow-up refers to the prior answer.
+- Corrections are accepted, uncertainty is stated when appropriate, and system facts are not invented.
+- The transcript remains coherent across turns and appears automatically when Workspace resumes the shared session.
+- The operator judges the answers usable for ordinary conversation.
 
-No reinstall needed — `requirements.txt` and `pyproject.toml` did not change.
+Record model/provider, first-token and completion latency, failures, machine conditions, and the operator's quality decision in the current acceptance evidence. A successful probe is diagnostic evidence; it is not by itself the user's quality sign-off or cross-surface acceptance.
 
-## 3. The model backend has to be up — check this before anything else
+## Additional acceptance
 
-```bash
-curl -s http://127.0.0.1:8091/v1/models      # expect gemma4-heretic
-```
-
-**Do not skip this.** With llama-server down, the turn falls back to a heuristic backend that
-answers with a fixed greeting, and two `hi`s produce two *identical* canned replies:
-
-```
-[assistant] Hello. D.A.I.S.E. is here with local O.B.E.O.S. memory, recent session
-            context, and stored knowledge still available.
-```
-
-That is indistinguishable from the original bug. The panel does show a notice beside it —
-"The local model backend (llama-server) is not running. Start it, then send again." — but if
-you read the reply and not the notice you would reasonably conclude nothing was fixed.
-
-Two ways to tell the cases apart for certain:
-
-- the notice is present (outage) vs absent (real reply);
-- in the log query in step 5, the failing case reads `llamacpp fallback-heuristic`, the working
-  case reads `llamacpp gemma4-heretic`.
-
-Note also that these fallback replies are persisted as real `agent_response` events, so testing
-against a down backend writes canned turns into conversation history that later prompts will
-read back. Another reason to start llama-server first.
-
-## 4. The test
-
-Open Ask DAISE on the globe screen and type **`hi`**. Then type **`hi`** again.
-
-| Check | Pass | Fail means |
-|---|---|---|
-| The two replies differ | different wording | an interceptor still sits in front of the model |
-| Each takes seconds | 1–10s | ~45 ms is a dictionary lookup, not inference |
-| No label prefix | plain reply | "Local evidence summary (not model-generated)." = template |
-
-Then two that exercise the rest of the change:
-
-- **`what time is it`** — expect a natural sentence containing the correct local time. The fact
-  is deterministic, the sentence is not; that is evidence injection working.
-- Ask a real question, then a terse follow-up like **`why that one`**. The follow-up should
-  resolve against the previous answer. Standard mode used to hand the model only two exchanges,
-  which is why follow-ups used to restart from a generic summary.
-
-## 5. Confirm from the data, not from feel
-
-```bash
-python3 -c "
-import sqlite3, json
-c = sqlite3.connect('data/events.db')
-for ts, p in c.execute(\"select timestamp, payload from events \"
-                       \"where type='agent_response' order by timestamp desc limit 5\"):
-    d = json.loads(p)
-    print(d.get('provider'), d.get('model'), round(d.get('execution_time_ms', 0)), 'ms')
-"
-```
-
-Expect `llamacpp gemma4-heretic` with timings in the hundreds to thousands of milliseconds.
-
-Any row reading `local_runtime_truth` / `grounded-truth-v1` means a deterministic path was
-missed and is still answering — report it and it can be traced.
-
-## What this does not cover
-
-- `data/events.db` contains two synthetic `hi` turns from a diagnostic probe on 2026-10-03
-  (11:56 and 11:57). The events table is append-only by trigger, so they could not be removed.
-  They sit in the same session as the real test turns.
-- Reply latency is not addressed by this change. Removing a 45 ms template means waiting on
-  real inference, and there is no streaming on the Earth chat route yet, so a reply appears all
-  at once after a pause. `send_message` already accepts a `stream_callback` and the llama.cpp
-  backend supports streaming; wiring an SSE route is the obvious next step if the wait reads as
-  a hang.
+Repeat the same conversation through Workspace, Earth chat, and HUD where enabled. Confirm all surfaces use the configured shared route, render failures honestly, and preserve follow-up continuity. Run this on the target ThinkPad with no competing model benchmark. The repository's synthetic tests do not replace this live hardware check.

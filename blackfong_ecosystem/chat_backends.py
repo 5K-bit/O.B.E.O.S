@@ -102,6 +102,8 @@ class OllamaChatBackend(BaseChatBackend):
         effective_keep_alive = str(options.get("keep_alive") or self.keep_alive)
         effective_num_ctx = int(options.get("num_ctx") or self.num_ctx)
         effective_num_predict = int(options.get("num_predict") or self.num_predict)
+        raw_num_gpu = options.get("num_gpu")
+        effective_num_gpu = int(raw_num_gpu) if raw_num_gpu is not None else None
         max_attempts = max(1, int(options.get("max_attempts") or 2))
         retry_read_timeout = bool(options.get("retry_read_timeout", True))
         invocation_mode = str(options.get("mode") or "default")
@@ -119,6 +121,8 @@ class OllamaChatBackend(BaseChatBackend):
                 "num_predict": effective_num_predict,
             },
         }
+        if effective_num_gpu is not None:
+            payload["options"]["num_gpu"] = effective_num_gpu
         if "think" in options:
             payload["think"] = bool(options["think"])
         if "temperature" in options:
@@ -148,6 +152,7 @@ class OllamaChatBackend(BaseChatBackend):
                 "keep_alive": effective_keep_alive,
                 "num_ctx": effective_num_ctx,
                 "num_predict": effective_num_predict,
+                "num_gpu": effective_num_gpu,
             }
 
         for attempt in range(max_attempts):
@@ -284,6 +289,7 @@ class OllamaChatBackend(BaseChatBackend):
                 "keep_alive": effective_keep_alive,
                 "num_ctx": effective_num_ctx,
                 "num_predict": effective_num_predict,
+                "num_gpu": effective_num_gpu,
                 "timeout_s": effective_timeout,
                 "retry_read_timeout": retry_read_timeout,
                 "ollama_attempts": len(attempt_log),
@@ -308,6 +314,8 @@ class OllamaChatBackend(BaseChatBackend):
         effective_keep_alive = str(options.get("keep_alive") or self.keep_alive)
         effective_num_ctx = int(options.get("num_ctx") or self.num_ctx)
         effective_num_predict = int(options.get("num_predict") or self.num_predict)
+        raw_num_gpu = options.get("num_gpu")
+        effective_num_gpu = int(raw_num_gpu) if raw_num_gpu is not None else None
         invocation_mode = str(options.get("mode") or "stream")
         messages_list = list(messages)
         prompt_chars = sum(len(str(message.get("content", ""))) for message in messages_list)
@@ -322,6 +330,8 @@ class OllamaChatBackend(BaseChatBackend):
                 "num_predict": effective_num_predict,
             },
         }
+        if effective_num_gpu is not None:
+            payload["options"]["num_gpu"] = effective_num_gpu
         if "think" in options:
             payload["think"] = bool(options["think"])
         if "temperature" in options:
@@ -347,6 +357,7 @@ class OllamaChatBackend(BaseChatBackend):
                 "keep_alive": effective_keep_alive,
                 "num_ctx": effective_num_ctx,
                 "num_predict": effective_num_predict,
+                "num_gpu": effective_num_gpu,
                 "partial_stream_chars": len("".join(parts)),
             }
 
@@ -457,6 +468,7 @@ class OllamaChatBackend(BaseChatBackend):
                 "generation_ms": round(float(final_data["eval_duration"]) / 1_000_000, 2) if final_data.get("eval_duration") is not None else None,
                 "num_ctx": effective_num_ctx,
                 "num_predict": effective_num_predict,
+                "num_gpu": effective_num_gpu,
                 "eval_count": final_data.get("eval_count"),
                 "prompt_eval_count": final_data.get("prompt_eval_count"),
                 "wall_time_ms": round((time.perf_counter() - wall_started) * 1000, 2),

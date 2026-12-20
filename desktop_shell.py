@@ -339,6 +339,8 @@ class ChatPane(QWidget):
         self._stream_start = 0
         self._last_analysis_mode = "standard"
         self._chat_state = "ready"
+        self._backend_warmup_status = "idle"
+        self._pending_warmup_text: Optional[str] = None
         self._session_scope = "shared"
         self._session_mode = "resume_shared"
         self._last_interaction_at = 0.0
@@ -389,7 +391,7 @@ class ChatPane(QWidget):
         self.session_mode_select.addItem("Fresh Local", "fresh_local")
         self.new_session_button = QPushButton(self)
         self.new_session_button.clicked.connect(self.new_session)
-        self.refresh_button = QPushButton("Load History", self)
+        self.refresh_button = QPushButton("Refresh History", self)
         self.refresh_button.clicked.connect(self.refresh_history)
         self.cancel_button = QPushButton("Cancel", self)
         self.cancel_button.setEnabled(False)
@@ -462,8 +464,7 @@ class ChatPane(QWidget):
         self._update_session_label()
         history_count = self._session_history_count(limit=80)
         if self._session_mode == "resume_shared" and history_count > 0:
-            self.transcript.setHtml(self._resume_session_html(history_count))
-            self._set_chat_state("ready", f"{history_count} recent messages available")
+            self.refresh_history()
         else:
             self.transcript.setHtml(self._session_intro_html(history_count=history_count))
             self._set_chat_state("ready")
@@ -475,16 +476,73 @@ class ChatPane(QWidget):
         if not self.session_id:
             self.new_session()
             return
-        messages = self.memory_service.get_session_messages(self.session_id, limit=80)
-        self.transcript.setHtml(self._messages_to_html(messages))
+        try:
+            messages = self.memory_service.get_session_messages(self.session_id, limit=80)
+        except Exception as exc:
+            detail = type(exc).__name__
+            if self._session_mode == "resume_shared":
+                self.transcript.setHtml(
+                    self._resume_session_html(0)
+                    + "<p>Saved history could not be loaded. Use Refresh History to try again.</p>"
+                )
+            self._set_chat_state("degraded", f"history unavailable ({detail})")
+            return
+        history_html = self._messages_to_html(messages)
+        if self._session_mode == "resume_shared" and messages:
+            history_html = self._resume_session_html(len(messages)) + history_html
+        self.transcript.setHtml(history_html)
         self._scroll_transcript_to_end()
         self.refresh_button.setEnabled(bool(messages))
         self._set_chat_state("complete", "history refreshed")
 
     def cancel_message(self) -> None:
+        if self._pending_warmup_text is not None and not (
+            self._worker is not None and self._worker.isRunning()
+        ):
+            self._pending_warmup_text = None
+            self.cancel_button.setEnabled(False)
+            state = "warming" if self._backend_warmup_status == "warming" else "ready"
+            self._set_chat_state(state, "queued send cancelled; message kept")
+            return
         if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
             self._set_chat_state("cancelled", "cancelling request")
+
+    def set_backend_warmup_status(self, outcome: Dict[str, Any]) -> None:
+        """Keep the first operator message until the selected model can accept it."""
+        status = str((outcome or {}).get("status") or "idle").strip().lower()
+        model = str((outcome or {}).get("model") or "").strip()
+        previous = self._backend_warmup_status
+        self._backend_warmup_status = status
+
+        if status == "warming":
+            if self._chat_state not in {"working", "streaming"}:
+                detail = f"loading {model}" if model else "loading local model"
+                self._set_chat_state("warming", detail)
+            return
+
+        if previous != "warming":
+            return
+
+        pending_text = self._pending_warmup_text
+        self._pending_warmup_text = None
+        current_text = self.input.toPlainText().strip()
+        if pending_text:
+            self.cancel_button.setEnabled(False)
+        if pending_text and current_text == pending_text:
+            if status == "ready":
+                detail = f"model ready ({model}); sending queued message" if model else "model ready; sending queued message"
+            else:
+                error = str((outcome or {}).get("error") or "warmup failed")
+                detail = f"warmup failed ({error}); trying queued message"
+            self._set_chat_state("ready" if status == "ready" else "degraded", detail)
+            QTimer.singleShot(0, self.send_message)
+        elif status == "ready":
+            detail = f"local model ready ({model})" if model else "local model ready"
+            self._set_chat_state("ready", detail)
+        else:
+            error = str((outcome or {}).get("error") or "warmup failed")
+            self._set_chat_state("degraded", f"model warmup failed ({error}); chat can retry")
 
     def send_message(self) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -495,6 +553,11 @@ class ChatPane(QWidget):
             return
         if text.startswith("/") and self.command_registry is not None and self.command_context is not None:
             self._run_slash_command(text)
+            return
+        if self._backend_warmup_status == "warming":
+            self._pending_warmup_text = text
+            self.cancel_button.setEnabled(True)
+            self._set_chat_state("warming", "message queued; sending when the local model is ready")
             return
         self._last_interaction_at = time.monotonic()
         self.companion_label.hide()
@@ -709,11 +772,7 @@ class ChatPane(QWidget):
                 "Desktop and HUD can now converge on this fresh shared task state."
                 "</div>"
             )
-        detail = (
-            f"{history_count} recent messages are available. Use Load History if you want to reopen the transcript.<br/>"
-            if history_count > 0
-            else ""
-        )
+        detail = f"{history_count} recent messages are available.<br/>" if history_count > 0 else ""
         return (
             "<div style='padding:12px;border:1px solid #223344;border-radius:12px;background:#101a23'>"
             "<strong>Shared operator session ready.</strong><br/>"
@@ -726,8 +785,7 @@ class ChatPane(QWidget):
         return (
             "<div style='padding:12px;border:1px solid #27505e;border-radius:12px;background:#0d1720'>"
             "<strong>Shared session resumed.</strong><br/>"
-            f"{history_count} recent messages are available for this task. "
-            "Use Load History to reopen the transcript, or switch modes to start clean."
+            f"Showing the latest {history_count} messages. Switch modes to start a clean session."
             "</div>"
         )
 
@@ -1673,6 +1731,9 @@ class MainWindow(QMainWindow):
         self._warmup_worker = BackendWarmupWorker(on_status=self._warmup_bridge.status.emit)
         self._llamacpp_worker = LlamaCppServerManager()
         if start_background:
+            self.chat_pane.set_backend_warmup_status(
+                {"status": "warming", "model": chat_settings.model_for_agent("daise")}
+            )
             self._warmup_worker.start()
             # BackendWarmupWorker starts only the selected shared model lane.
         self._live_connected = False
@@ -2212,15 +2273,28 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(500, lambda: self.request_refresh(reason="chat_complete"))
 
     def _on_warmup_status(self, outcome: Dict[str, Any]) -> None:
-        if str(outcome.get("status")) == "ready":
+        self.chat_pane.set_backend_warmup_status(outcome)
+        status = str(outcome.get("status") or "").strip().lower()
+        if status in {"ready", "error"}:
             try:
-                model = str(outcome.get("model") or "")
-                self.services.startup_coordinator.set_subsystem(
-                    "backend_model",
-                    state="ready",
-                    summary=f"Model ready ({model})" if model else "Model ready",
-                    meta={"model": model} if model else None,
-                )
+                model = str(outcome.get("model") or chat_settings.model_for_agent("daise"))
+                if status == "ready":
+                    self.services.startup_coordinator.set_subsystem(
+                        "backend_model",
+                        state="ready",
+                        summary=f"Model ready ({model})" if model else "Model ready",
+                        meta={"model": model} if model else None,
+                    )
+                else:
+                    error = str(outcome.get("error") or "Model warmup failed")
+                    self.services.startup_coordinator.set_subsystem(
+                        "backend_model",
+                        state="degraded",
+                        summary=f"Model warmup failed ({model})" if model else "Model warmup failed",
+                        reason_code="model_warmup_failed",
+                        human_reason=error,
+                        meta={"model": model, "error": error},
+                    )
             except Exception:
                 pass
         self._update_warmup_chip()

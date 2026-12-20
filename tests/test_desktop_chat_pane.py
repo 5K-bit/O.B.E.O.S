@@ -127,8 +127,28 @@ def test_chat_pane_resume_shared_session_shows_history_hint():
     )
 
     assert "(shared)" in pane.session_label.text()
+    assert "prior context" in pane.transcript.toPlainText()
     assert "Shared session resumed." in pane.transcript.toPlainText()
+    assert pane.refresh_button.text() == "Refresh History"
     assert pane.refresh_button.isEnabled() is True
+
+
+def test_chat_pane_history_load_failure_is_visible_and_recoverable():
+    pane = _build_chat_pane(
+        session_mode="resume_shared",
+        messages=[{"role": "assistant", "text": "prior context"}],
+    )
+
+    def fail_history(_session_id: str, limit: int = 80):
+        raise OSError("database temporarily unavailable")
+
+    pane.memory_service.get_session_messages = fail_history
+    pane.refresh_history()
+
+    assert pane.status_label.text().startswith("DEGRADED")
+    assert "Saved history could not be loaded." in pane.transcript.toPlainText()
+    assert "Refresh History" in pane.transcript.toPlainText()
+    pane.close()
 
 
 def test_chat_pane_fresh_local_session_stays_local():

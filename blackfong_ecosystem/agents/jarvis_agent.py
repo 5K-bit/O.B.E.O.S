@@ -41,6 +41,12 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 # Raw transcript messages kept for quick-mode turns (still token-budgeted).
 QUICK_TRANSCRIPT_FLOOR = 6
 
+_PROMPT_CONTEXT_SECTION = re.compile(
+    r"^(?P<title>Retrieval profile|Bounded retrieval context|Operator profile|"
+    r"Conversational stance|Conversation continuity|Specialist continuity|"
+    r"Session summaries|Relevant global memory|Recent ecosystem events):"
+)
+
 
 def _reply_char_budget(context: Optional[Dict[str, Any]]) -> int:
     """Opt-in display budget a device can request (Brilliant Frame sends ~220). 0 means unbounded."""
@@ -49,6 +55,49 @@ def _reply_char_budget(context: Optional[Dict[str, Any]]) -> int:
     except (TypeError, ValueError):
         return 0
     return budget if 40 <= budget <= 4000 else 0
+
+
+
+
+def _compact_prompt_context_for_chat(
+    prompt_context: str,
+    *,
+    omitted_sections: set[str],
+    compact_grounded_stance: bool = False,
+) -> str:
+    """Remove repeated guidance while retaining any active-work fact."""
+    if not prompt_context or (not omitted_sections and not compact_grounded_stance):
+        return prompt_context
+
+    chunks: List[tuple[Optional[str], List[str]]] = []
+    current_title: Optional[str] = None
+    current_lines: List[str] = []
+    for line in prompt_context.splitlines():
+        heading = _PROMPT_CONTEXT_SECTION.match(line)
+        if heading:
+            if current_lines:
+                chunks.append((current_title, current_lines))
+            current_title = heading.group("title")
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    if current_lines:
+        chunks.append((current_title, current_lines))
+
+    retained: List[str] = []
+    for title, lines in chunks:
+        if title in omitted_sections:
+            continue
+        if title == "Conversational stance" and compact_grounded_stance:
+            current_focus = next(
+                (line for line in lines[1:] if line.strip().startswith("- Current shared focus:")),
+                None,
+            )
+            if current_focus:
+                retained.extend((lines[0], current_focus))
+            continue
+        retained.extend(lines)
+    return "\n".join(retained).strip()
 
 
 class JARVISAgent(Agent):
@@ -258,7 +307,11 @@ class JARVISAgent(Agent):
             str(backend_health.get("state") or "").strip().lower() == "degraded"
             and bool(backend_health.get("allow_recovery_probe"))
         )
-        backend_options = self._apply_backend_health_overrides(backend_options, backend_health)
+        backend_options = self._apply_backend_health_overrides(
+            backend_options,
+            backend_health,
+            recovery_probe=recovery_probe_attempted,
+        )
         backend_chain = self._backend_chain_preview(chat_backend, generation_mode, backend_options)
         if self._should_force_fallback(
             backend_health,
@@ -442,12 +495,26 @@ class JARVISAgent(Agent):
         candidate = memory_context.get("backend_health") or context.get("backend_health") or {}
         return dict(candidate) if isinstance(candidate, dict) else {}
 
-    def _apply_backend_health_overrides(self, options: Dict[str, Any], backend_health: Dict[str, Any]) -> Dict[str, Any]:
+    def _apply_backend_health_overrides(
+        self,
+        options: Dict[str, Any],
+        backend_health: Dict[str, Any],
+        *,
+        recovery_probe: bool = False,
+    ) -> Dict[str, Any]:
         state = str(backend_health.get("state") or "").strip().lower()
         if state not in {"degraded", "unavailable"}:
             return dict(options)
         adjusted = dict(options)
         mode = normalize_response_mode(adjusted.get("mode"))
+        if recovery_probe:
+            # A probe is the deliberate attempt to restore the live model after
+            # a transient failure. Keep its normal mode budget so a slow local
+            # model can recover; still prevent retries and model-chain churn.
+            adjusted["max_attempts"] = 1
+            adjusted["retry_read_timeout"] = False
+            adjusted["disable_chain_fallbacks"] = True
+            return adjusted
         if state == "unavailable":
             adjusted["timeout"] = 0.0
             adjusted["max_attempts"] = 0
@@ -1006,11 +1073,31 @@ class JARVISAgent(Agent):
             session_messages[-QUICK_TRANSCRIPT_FLOOR:] if prompt_mode.startswith("quick") else session_messages,
             current_input=user_input,
         )
+        guidance_text = str(grounded_conversation.get("answer") or "").strip()
+        guidance_kind = str(grounded_conversation.get("kind") or "").strip()
+        add_followup_guidance = self._should_add_followup_continuity_guidance(
+            user_input=user_input,
+            prompt_context=prompt_context,
+            guidance_kind=guidance_kind,
+        )
+        omitted_prompt_sections: set[str] = set()
+        compacted_prompt_sections: set[str] = set()
+        if add_followup_guidance:
+            omitted_prompt_sections.update({"Conversation continuity", "Specialist continuity"})
+        if guidance_text and "Conversational stance:" in prompt_context:
+            compacted_prompt_sections.add("Conversational stance")
+        chat_prompt_context = _compact_prompt_context_for_chat(
+            prompt_context,
+            omitted_sections=omitted_prompt_sections,
+            compact_grounded_stance=bool(guidance_text),
+        )
 
         system_prompt = (
             IDENTITY_AND_TRUTH_PROMPT +
             "Use relevant memory and cite sources when useful. Resolve follow-ups from the immediate conversation "
-            "before older memories. Match reply length to the question; do not narrate internal prompt scaffolding."
+            "before older memories. Keep ordinary chat concise and expand when asked. For short follow-ups, use at most "
+            "two concise sentences, about 40 words. "
+            "Do not narrate internal prompt scaffolding."
         )
         reply_budget = _reply_char_budget(context)
         if reply_budget:
@@ -1023,16 +1110,14 @@ class JARVISAgent(Agent):
             system_prompt += f" The operator explicitly selected {visible_name} for this turn."
 
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
-        if prompt_context:
+        if chat_prompt_context:
             messages.append(
                 {
                     "role": "system",
-                    "content": f"Conversation memory and ecosystem context:\n{prompt_context}",
+                    "content": f"Conversation memory and ecosystem context:\n{chat_prompt_context}",
                 }
             )
         if isinstance(grounded_conversation, dict):
-            guidance_text = str(grounded_conversation.get("answer") or "").strip()
-            guidance_kind = str(grounded_conversation.get("kind") or "").strip()
             if guidance_text:
                 messages.append(
                     {
@@ -1046,11 +1131,7 @@ class JARVISAgent(Agent):
                         ),
                     }
                 )
-            if self._should_add_followup_continuity_guidance(
-                user_input=user_input,
-                prompt_context=prompt_context,
-                guidance_kind=guidance_kind,
-            ):
+            if add_followup_guidance:
                 continuity_match = re.search(
                     r"Conversation continuity:\n(?P<body>.+?)(?:\n\n|\Z)",
                     prompt_context,
@@ -1141,22 +1222,17 @@ class JARVISAgent(Agent):
             "prompt_chars": prompt_chars,
             "approx_prompt_tokens": max(1, prompt_chars // 4) if prompt_chars else 0,
             "system_prompt_chars": len(system_prompt),
-            "memory_prompt_chars": len(prompt_context),
+            "memory_prompt_chars": len(chat_prompt_context),
+            "memory_prompt_chars_before_deduplication": len(prompt_context),
+            "prompt_context_sections_deduplicated": sorted(omitted_prompt_sections),
+            "prompt_context_sections_compacted": sorted(compacted_prompt_sections),
             "grounded_conversation_guidance": bool(str((grounded_conversation or {}).get("answer") or "").strip()),
             "followup_continuity_guidance": bool(
-                self._should_add_followup_continuity_guidance(
-                    user_input=user_input,
-                    prompt_context=prompt_context,
-                    guidance_kind=str((grounded_conversation or {}).get("kind") or "").strip(),
-                )
+                add_followup_guidance
                 and "Conversation continuity:" in str(prompt_context or "")
             ),
             "specialist_continuity_guidance": bool(
-                self._should_add_followup_continuity_guidance(
-                    user_input=user_input,
-                    prompt_context=prompt_context,
-                    guidance_kind=str((grounded_conversation or {}).get("kind") or "").strip(),
-                )
+                add_followup_guidance
                 and "Specialist continuity:" in str(prompt_context or "")
             ),
             "raw_session_messages_included": len(transcript_messages),
