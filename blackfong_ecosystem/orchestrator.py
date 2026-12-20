@@ -97,6 +97,7 @@ class SemanticSearch:
             documents=[searchable_content],
             metadatas=[{
                 "event_id": trace_event_id,
+                "agent_name": str(trace_data.get("agent_name") or "unknown"),
                 "timestamp": trace_data.get('timestamp', 0),
                 "confidence": trace_data.get('overall_confidence', 0.0),
                 "user_input": trace_data.get('user_input', ''),
@@ -126,16 +127,21 @@ class SemanticSearch:
 
         # Format results
         search_results = []
+        metadata_rows = (results.get("metadatas") or [[]])[0]
+        id_rows = (results.get("ids") or [[]])[0]
+        distance_rows = (results.get("distances") or [[]])[0]
         for i, doc in enumerate(results['documents'][0]):
-            metadata = results['metadatas'][0][i]
+            metadata = metadata_rows[i] if i < len(metadata_rows) and isinstance(metadata_rows[i], dict) else {}
+            event_id = metadata.get("event_id") or (id_rows[i] if i < len(id_rows) else "")
             search_results.append({
-                "event_id": metadata["event_id"],
-                "agent_name": metadata["agent_name"],
-                "user_input": metadata["user_input"],
-                "final_decision": metadata["final_decision"],
-                "confidence": metadata["confidence"],
-                "timestamp": metadata["timestamp"],
-                "similarity_score": results['distances'][0][i] if 'distances' in results else None,
+                "event_id": event_id,
+                # Existing on-disk Chroma records predate agent_name metadata.
+                "agent_name": str(metadata.get("agent_name") or "unknown"),
+                "user_input": str(metadata.get("user_input") or ""),
+                "final_decision": str(metadata.get("final_decision") or doc or ""),
+                "confidence": metadata.get("confidence", 0.0),
+                "timestamp": metadata.get("timestamp", 0),
+                "similarity_score": distance_rows[i] if i < len(distance_rows) else None,
             })
 
         return search_results

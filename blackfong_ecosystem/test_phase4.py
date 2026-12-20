@@ -4,12 +4,33 @@ Phase 4 verification tests for the O.B.E.O.S orchestration engine.
 
 from __future__ import annotations
 
-import threading
 import time
 import uuid
 
+import httpx
+
 from blackfong_ecosystem.event_api import create_app
+from blackfong_ecosystem.event_queue import EventQueue
 from blackfong_ecosystem.orchestrator import Orchestrator
+from blackfong_ecosystem.storage import EventStore
+
+
+def _stub_jarvis(monkeypatch):
+    import blackfong_ecosystem.orchestrator as orchestrator_module
+
+    class StubJarvisAgent:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        @staticmethod
+        def process(user_input, context=None):
+            return {
+                "response": f"Test response for: {user_input}",
+                "trace_event_id": "test-trace",
+                "success": True,
+            }
+
+    monkeypatch.setattr(orchestrator_module, "JARVISAgent", StubJarvisAgent)
 
 
 def test_orchestrator_initialization(tmp_path):
@@ -24,9 +45,9 @@ def test_orchestrator_initialization(tmp_path):
     assert orchestrator.semantic_search.collection is not None
 
 
-def test_agent_routing():
+def test_agent_routing(tmp_path):
     """Test that requests are routed to appropriate agents."""
-    orchestrator = Orchestrator()
+    orchestrator = Orchestrator(chroma_persist_dir=str(tmp_path / "chroma-routing"))
     test_cases = [
         ("How can you help me?", "jarvis"),
         ("I need help with Python certification", "lilo"),
@@ -41,8 +62,9 @@ def test_agent_routing():
         assert routed_agent == expected_agent, f"Expected {expected_agent}, got {routed_agent} for: {user_input}"
 
 
-def test_direct_request_processing(tmp_path):
+def test_direct_request_processing(tmp_path, monkeypatch):
     """Test processing user requests directly through orchestrator."""
+    _stub_jarvis(monkeypatch)
     orchestrator = Orchestrator(chroma_persist_dir=str(tmp_path / "chroma-direct"))
     result = orchestrator.process_user_request("Hello, how are you?")
 
@@ -128,29 +150,35 @@ def test_workflow_tracking(tmp_path):
     assert completed["status"] == "completed"
 
 
-def test_full_integration(tmp_path):
-    """Test full integration with a locally started event API."""
-    event_api_url = "http://127.0.0.1:18000"
-    orchestrator = Orchestrator(event_api_url=event_api_url, chroma_persist_dir=str(tmp_path / "chroma-full"))
-    event_app = create_app()
-
-    def run_event_api():
-        event_app.run(host="127.0.0.1", port=18000, debug=False, use_reloader=False)
-
-    api_thread = threading.Thread(target=run_event_api, daemon=True)
-    api_thread.start()
-    time.sleep(1.5)
-
-    response = orchestrator.event_client.publish_event(
-        source="user",
-        event_type="agent_query",
-        payload={"user_input": "Test integration"},
+def test_full_integration(tmp_path, monkeypatch):
+    """Test orchestration and event publishing through the local event API."""
+    _stub_jarvis(monkeypatch)
+    event_app = create_app(
+        store=EventStore(tmp_path / "events.db"),
+        queue=EventQueue(tmp_path / "event_queue.db"),
     )
-    assert "event_id" in response
+    event_api_url = "http://obeos.test"
+    orchestrator = Orchestrator(event_api_url=event_api_url, chroma_persist_dir=str(tmp_path / "chroma-full"))
+    orchestrator.event_client.client.close()
+    orchestrator.event_client.client = httpx.Client(
+        transport=httpx.WSGITransport(app=event_app),
+        base_url=event_api_url,
+        timeout=10,
+    )
+    try:
+        response = orchestrator.event_client.publish_event(
+            source="user",
+            event_type="agent_query",
+            payload={"user_input": "Test integration"},
+        )
+        assert "event_id" in response
 
-    result = orchestrator.process_user_request("Show me available tools")
-    assert "response" in result
-    assert result["agent"] == "jarvis"
+        result = orchestrator.process_user_request("Show me available tools")
+        assert "response" in result
+        assert result["agent"] == "jarvis"
+    finally:
+        orchestrator.event_client.close()
+        event_app.extensions["event_delivery"].stop_delivery()
 
 
 def main() -> bool:

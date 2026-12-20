@@ -134,6 +134,8 @@ class EventV1Ingestor:
         normalized = source.strip().lower().replace("-", "_")
         source_map = {
             "earthglass": "earthglass",
+            "maxpayne": "maxpayne",
+            "nightwatch": "nightwatch",
             "daise": "daise",
             "blackfong": "blackfong",
             "system": "system",

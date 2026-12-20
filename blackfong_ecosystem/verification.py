@@ -270,6 +270,7 @@ class VerificationService:
         return subprocess.run(command_line, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8")
 
     def _capture_workspace_release_shots(self, output_dir: Path) -> list[Dict[str, Any]]:
+        from PySide6.QtCore import QEvent
         from PySide6.QtGui import QFont
         from PySide6.QtWidgets import QApplication
         # desktop_shell.py lives at the repository root, outside the package, so it is
@@ -285,54 +286,72 @@ class VerificationService:
             app_args.extend(["-platform", explicit_platform])
         elif platform.system().lower() != "windows":
             app_args.extend(["-platform", "offscreen"])
-        app = QApplication.instance() or QApplication(app_args)
-        apply_workspace_theme(app)
-        screenshot_font = QFont("Arial")
-        screenshot_font.setPointSize(10)
-        app.setFont(screenshot_font)
-        app.setStyleSheet(
-            app.styleSheet()
-            + """
-            QWidget, QLabel, QPushButton, QToolButton, QLineEdit, QComboBox, QTextEdit, QTabBar::tab {
-                font-family: Arial, "Segoe UI", sans-serif;
-            }
-            """
-        )
-        window = MainWindow(start_timer=False, initial_refresh=False)
-        window.show()
-        app.processEvents()
-
-        captures: list[Dict[str, Any]] = []
-
-        def capture_current(name: str, caption: str) -> None:
-            target = output_dir / name
-            pixmap = window.grab()
-            pixmap.save(str(target))
-            captures.append(
-                {
-                    "name": name,
-                    "caption": caption,
-                    "path": str(target),
+        existing_app = QApplication.instance()
+        owns_app = existing_app is None
+        app = existing_app or QApplication(app_args)
+        original_font = app.font()
+        original_style_sheet = app.styleSheet()
+        window = None
+        try:
+            apply_workspace_theme(app)
+            screenshot_font = QFont("Arial")
+            screenshot_font.setPointSize(10)
+            app.setFont(screenshot_font)
+            app.setStyleSheet(
+                app.styleSheet()
+                + """
+                QWidget, QLabel, QPushButton, QToolButton, QLineEdit, QComboBox, QTextEdit, QTabBar::tab {
+                    font-family: Arial, "Segoe UI", sans-serif;
                 }
+                """
             )
+            window = MainWindow(
+                start_timer=False,
+                initial_refresh=False,
+                start_background=False,
+            )
+            window.show()
+            app.processEvents()
 
-        window.workbench_tabs.setCurrentWidget(window.brain_pane)
-        window.brain_pane.refresh()
-        app.processEvents()
-        capture_current("workspace-thoughtglass-home.png", "Blackfong Workspace on Thoughtglass Home")
+            captures: list[Dict[str, Any]] = []
 
-        window.workbench_tabs.setCurrentWidget(window.memory_chamber_pane)
-        window.memory_chamber_pane.refresh()
-        app.processEvents()
-        capture_current("workspace-memory-chamber.png", "Blackfong Workspace on Memory Chamber")
+            def capture_current(name: str, caption: str) -> None:
+                target = output_dir / name
+                pixmap = window.grab()
+                pixmap.save(str(target))
+                captures.append(
+                    {
+                        "name": name,
+                        "caption": caption,
+                        "path": str(target),
+                    }
+                )
 
-        window.workbench_tabs.setCurrentWidget(window.chat_pane)
-        app.processEvents()
-        capture_current("workspace-daise-chat.png", "Blackfong Workspace on D.A.I.S.E. chat")
+            window.workbench_tabs.setCurrentWidget(window.brain_pane)
+            window.brain_pane.refresh()
+            app.processEvents()
+            capture_current("workspace-thoughtglass-home.png", "Blackfong Workspace on Thoughtglass Home")
 
-        window.close()
-        app.processEvents()
-        return captures
+            window.workbench_tabs.setCurrentWidget(window.memory_chamber_pane)
+            window.memory_chamber_pane.refresh()
+            app.processEvents()
+            capture_current("workspace-memory-chamber.png", "Blackfong Workspace on Memory Chamber")
+
+            window.workbench_tabs.setCurrentWidget(window.chat_pane)
+            app.processEvents()
+            capture_current("workspace-daise-chat.png", "Blackfong Workspace on D.A.I.S.E. chat")
+
+            return captures
+        finally:
+            if window is not None:
+                window.close()
+                window.deleteLater()
+                app.sendPostedEvents(window, QEvent.DeferredDelete)
+                app.processEvents()
+            if not owns_app:
+                app.setFont(original_font)
+                app.setStyleSheet(original_style_sheet)
+                app.processEvents()
 
     def _python_command_candidates(self) -> list[list[str]]:
         candidates: list[list[str]] = []
