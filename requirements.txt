@@ -14,6 +14,8 @@ numpy>=1.24,<2
 
 # Vector store (Phase 4: Chroma, default embedding only)
 chromadb>=0.4.22,<0.5
+# chromadb 0.4.x calls Tokenizer.enable_truncation, removed in tokenizers 1.0.
+tokenizers>=0.13.2,<1
 
 # Voice Stack (Coqui TTS for local, customizable voice)
 TTS>=0.22.0
