@@ -24,8 +24,10 @@ Primary commands:
 
 ```powershell
 blackfong desktop workspace
-blackfong desktop start
+python desktop_shell.py
 ```
+
+`blackfong desktop start` is the Kubuntu guest's systemd session transition; it is not the Windows Workspace launcher.
 
 ### 2. Thoughtglass HUD
 

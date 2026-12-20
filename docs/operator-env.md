@@ -7,6 +7,7 @@ O.B.E.O.S reads tuning knobs from `BLACKFONG_*` environment variables. Defaults 
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `BLACKFONG_OLLAMA_URL` | Ollama base URL | `http://localhost:11434` |
+| `BLACKFONG_DAISE_NUM_GPU` | Number of model layers offloaded to GPU (`0` CPU-only, `-1` Ollama auto) | `0` |
 | `BLACKFONG_OLLAMA_MODEL` | Legacy default model tag | `llama3.2:3b` |
 | `BLACKFONG_FAST_MODEL` | Fast chat model | `llama3.2:3b` |
 | `BLACKFONG_FAST_MODEL_FALLBACKS` | Comma-separated fast fallbacks | `llama3.2:3b` |

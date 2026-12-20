@@ -276,13 +276,15 @@ def _docker(context: CommandContext, command: str) -> CommandResult:
     docker = context.services.docker_stack
     if subcommand == "status":
         return {"status": "ok", "command": command, "docker": docker.status()}
+    if subcommand in {"ps", "containers"}:
+        return {"status": "ok", "command": command, "docker_containers": docker.host_containers()}
     if subcommand == "up":
         return _with_command(command, docker.up(execute=True))
     if subcommand == "down":
         return _with_command(command, docker.down(execute=True))
     if subcommand == "logs":
         return _with_command(command, docker.logs(execute=True))
-    return _error(command, "Use /docker status, /docker up, /docker down, or /docker logs")
+    return _error(command, "Use /docker status, /docker ps, /docker up, /docker down, or /docker logs")
 
 
 def _obeos(context: CommandContext, command: str) -> CommandResult:
@@ -641,6 +643,7 @@ def _catalog_defs() -> Iterable[CommandDefinition]:
         ("/docker up", "Start the bounded Blackfong Docker HUD/API service stack", "Docker"),
         ("/docker down", "Stop the bounded Blackfong Docker HUD/API service stack", "Docker"),
         ("/docker logs", "Show Docker service stack logs for the HUD/API worker", "Docker"),
+        ("/docker ps", "List every container on the Docker engine, all stacks", "Docker"),
         ("/obeos manifest", "Show the Kubuntu-first OBEOS remaster manifest", "OBEOS"),
         ("/obeos installer-status", "Show whether the external installer is shipping truth or migration-only input", "OBEOS"),
         ("/obeos shell-compat", "Show the Ubuntu-compatible shell command contract", "OBEOS"),

@@ -133,6 +133,7 @@ COMMAND_CATALOG = [
     {"command": "/docker up", "description": "Start the bounded Docker-backed Thoughtglass HUD/API worker stack"},
     {"command": "/docker down", "description": "Stop the bounded Docker-backed Thoughtglass HUD/API worker stack"},
     {"command": "/docker logs", "description": "Show Docker-backed Thoughtglass HUD/API worker stack logs"},
+    {"command": "/docker ps", "description": "List every container on the Docker engine, all stacks"},
     {"command": "/obeos installer-status", "description": "Show whether the external installer is shipping truth or migration-only input"},
     {"command": "/obeos manifest", "description": "Show the Kubuntu-first OBEOS remaster manifest"},
     {"command": "/obeos shell-compat", "description": "Show the Ubuntu-compatible shell command contract"},

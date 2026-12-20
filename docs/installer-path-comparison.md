@@ -10,7 +10,7 @@ This document explains the current packaging and installer paths so release work
 
 Entry points:
 
-- `blackfong desktop start`
+- `blackfong desktop workspace`
 - `python desktop_shell.py`
 
 Role:
@@ -23,6 +23,8 @@ Not by itself:
 
 - a Linux installer
 - a final guest packaging artifact
+
+`blackfong desktop start` controls the Kubuntu guest's systemd session and is not a Windows Workspace entry point.
 
 ### 2. Thoughtglass HUD Browser Path
 
