@@ -108,7 +108,8 @@ class VoiceAgent(Agent):
 
     WAKE_WORDS = [
         "hey blackfong", "blackfong", "hey obeos", "obeos",
-        "hey ai", "okay ai", "listen ai", "wake up ai"
+        "hey ai", "okay ai", "listen ai", "wake up ai",
+        "hey daise", "daisy", "daise"
     ]
 
     # Whitelisted system commands (safe operations only)
@@ -550,7 +551,7 @@ class VoiceAgent(Agent):
 
         try:
             # Step 1: Authenticate and validate voice command
-            auth_result = self._authenticate_voice_command(user_input)
+            auth_result = self._authenticate_voice_command(user_input, context)
             if not auth_result["authenticated"]:
                 return self._create_error_response("Voice authentication failed", trace)
 
@@ -677,9 +678,21 @@ class VoiceAgent(Agent):
                 "agent": "voice",
             }
 
-    def _authenticate_voice_command(self, user_input: str) -> Dict[str, Any]:
-        """Authenticate voice command based on wake words and timing."""
+    def _authenticate_voice_command(self, user_input: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Authenticate voice command based on push-to-talk, wake words and timing."""
         current_time = time.time()
+
+        # An explicit push-to-talk gesture (e.g. Brilliant Frame double-tap) is the same deliberate
+        # "I'm talking to you" signal a wake word provides for an always-on mic. Safety confirmation
+        # for risky commands still applies downstream.
+        if (context or {}).get("push_to_talk") is True:
+            return {
+                "authenticated": True,
+                "method": "push_to_talk",
+                "source": str((context or {}).get("input_origin") or "unknown"),
+                "confidence": 0.9,
+                "timestamp": current_time,
+            }
 
         # Check for wake word in recent input
         has_wake_word = any(wake_word in user_input.lower() for wake_word in self.WAKE_WORDS)
@@ -929,7 +942,7 @@ class VoiceAgent(Agent):
     def _route_through_orchestrator(self, user_input: str, context: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """Route non-system commands through the orchestrator."""
         # Import here to avoid circular imports
-        from blackfong_ecosystem.unified_orchestrator import unified_orchestrator
+        from blackfong_ecosystem.unified_orchestrator import InputModality, unified_orchestrator
 
         # Add voice context
         voice_context = context or {}
@@ -941,7 +954,9 @@ class VoiceAgent(Agent):
 
         return unified_orchestrator.process_input(
             user_input,
-            modality=unified_orchestrator.InputModality.TEXT,  # Treat as text after STT
+            # InputModality is a module-level enum, not an orchestrator attribute: the old
+            # `unified_orchestrator.InputModality` raised AttributeError on every routed voice turn.
+            modality=InputModality.TEXT,  # Treat as text after STT
             context=voice_context
         )
 

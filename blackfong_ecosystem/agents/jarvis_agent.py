@@ -42,6 +42,15 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 QUICK_TRANSCRIPT_FLOOR = 6
 
 
+def _reply_char_budget(context: Optional[Dict[str, Any]]) -> int:
+    """Opt-in display budget a device can request (Brilliant Frame sends ~220). 0 means unbounded."""
+    try:
+        budget = int((context or {}).get("reply_char_budget") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return budget if 40 <= budget <= 4000 else 0
+
+
 class JARVISAgent(Agent):
     """
     JARVIS as a standardized Agent.
@@ -969,7 +978,19 @@ class JARVISAgent(Agent):
 
     def _backend_options(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Choose bounded backend behavior for fast/standard/deep response modes."""
-        return backend_options_for_context(context, "jarvis")
+        options = backend_options_for_context(context, "jarvis")
+        budget = _reply_char_budget(context)
+        if budget:
+            # Opt-in device display budget (e.g. Brilliant Frame lens, ~220 chars). Generating 2048
+            # tokens on a CPU-only host takes minutes for text the display would cut anyway.
+            # ~4 chars/token plus headroom so the model can finish its sentence.
+            cap = max(48, budget // 3)
+            options["num_predict"] = min(int(options.get("num_predict") or cap), cap)
+            display_model = str(getattr(chat_settings, "display_model", "") or "").strip()
+            if display_model and not options.get("model"):
+                options["model"] = display_model
+                options["model_fallbacks"] = [chat_settings.daise_model]
+        return options
 
     def _build_chat_messages(self, user_input: str, context: Dict[str, Any]) -> tuple[List[Dict[str, str]], Dict[str, Any]]:
         """Build a chat transcript for the local model backend."""
@@ -991,6 +1012,12 @@ class JARVISAgent(Agent):
             "Use relevant memory and cite sources when useful. Resolve follow-ups from the immediate conversation "
             "before older memories. Match reply length to the question; do not narrate internal prompt scaffolding."
         )
+        reply_budget = _reply_char_budget(context)
+        if reply_budget:
+            system_prompt += (
+                f" This reply appears on a small heads-up display: answer in at most {reply_budget} characters, "
+                "plain text, no lists, headings or markdown."
+            )
         if agent_override:
             visible_name = "D.A.I.S.E" if str(agent_override).strip().lower() in {"daise", "jarvis"} else str(agent_override)
             system_prompt += f" The operator explicitly selected {visible_name} for this turn."
