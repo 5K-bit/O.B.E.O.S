@@ -33,9 +33,9 @@ It is the active product source for:
 
 ## Earth desktop
 
-OBEOS Earth is now the native home screen. From this checkout, run `python tools/bootstrap_earth.py` once, then `python launch_obeos.py`. Use `--offline`, `--maximized`, or `--classic` as needed. The existing `blackfong desktop workspace` entry opens the same Earth home through the desktop shell.
+Blackfong Workspace is the default Windows operator shell. OBEOS Earth is an optional spatial surface; it is not launched automatically with Workspace. Start it explicitly with `blackfong desktop earth` or `python -m blackfong_ecosystem.cli desktop earth`.
 
-See the [Earth V2 operator guide](docs/earth-v2-operator.md) for offline operation, optional free public-source keys, transit imports and deferred private Presence setup. The [V2 acceptance record](docs/earth-v2-acceptance.md) separates tested behavior from remaining live, native and performance gates. Local model routing is unchanged.
+See the [Earth V2 operator guide](docs/earth-v2-operator.md) for offline operation, optional public-source keys, transit imports and deferred private Presence setup. The [V2 acceptance record](docs/earth-v2-acceptance.md) separates tested behavior from remaining live, native and performance gates.
 
 ## Current Product Truth
 
@@ -70,9 +70,11 @@ See [`docs/OBEOS-v2-architecture-patch.md`](docs/OBEOS-v2-architecture-patch.md)
 O.B.E.O.S. now has a clear surface hierarchy:
 
 - **Primary local operator experience**:
-  - `blackfong desktop workspace`
-  - `blackfong desktop start`
+  - `python desktop_shell.py` (direct native Workspace launch)
+  - `blackfong desktop workspace` (managed launcher for the same shell)
   - native PySide6 `Blackfong Workspace`
+- **Kubuntu guest session control**:
+  - `blackfong desktop start` (systemd session transition inside Kubuntu)
 - **Secondary cockpit**:
   - `blackfong hud`
   - browser-based remote/debug/operator access
@@ -81,7 +83,7 @@ O.B.E.O.S. now has a clear surface hierarchy:
   - `Legion`, a local, pairing-token-gated fullscreen cockpit (installable PWA) for a second device, with an optional Sentinel/Brilliant Frame agent bridge
 - **Fallback/home authority surface**:
   - `blackfong tui`
-  - `blackfong home`
+  - `blackfong home` (Kubuntu guest session return to TUI home)
 
 Thoughtglass HUD is still important, but it is no longer the entire product.
 
@@ -94,8 +96,23 @@ python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 python -m blackfong_ecosystem.cli init
+python desktop_shell.py
+```
+
+Normal chat also requires the local Ollama service and the configured default
+model, `llama3.2:3b`. Confirm it with `ollama list`; if the model is missing,
+pull it once with `ollama pull llama3.2:3b`. Python package installation does
+not install the model. Workspace warms the selected model during startup; you
+can send your first message immediately and it will be sent when warmup finishes.
+If warmup fails, Workspace still makes one normal chat attempt. See
+[`docs/DAISE-LOCAL-RECOVERY.md`](docs/DAISE-LOCAL-RECOVERY.md) for recovery and
+[`docs/operator-env.md`](docs/operator-env.md) for model runtime settings.
+
+`verify automated` runs the full pytest suite and is a maintainer check, not a
+normal startup step. Run it when validating a code change:
+
+```powershell
 python -m blackfong_ecosystem.cli verify automated
-python -m blackfong_ecosystem.cli desktop workspace
 ```
 
 If you want the browser cockpit too:
@@ -131,18 +148,24 @@ When you push or pull, leave notes that answer:
 
 ```powershell
 blackfong init
+# Maintainer only: runs the full pytest suite.
 blackfong verify automated
 blackfong verify surfaces
 blackfong verify integrations
+# Maintainer release sweep; includes automated verification.
 blackfong verify full
 
+# Start the native Workspace on Windows or Kubuntu.
+blackfong desktop workspace
+
+# Kubuntu guest only: systemd session control.
 blackfong desktop status
 blackfong desktop start
-blackfong desktop workspace
 blackfong desktop stop
 
 blackfong hud
 blackfong tui
+# Kubuntu guest only: return session authority to the TUI home target.
 blackfong home
 ```
 
@@ -185,11 +208,11 @@ O.B.E.O.S. v1 standardizes on:
 - `KDE Plasma`
 - Linux shell compatibility for normal Ubuntu/Kubuntu workflows
 
-Session doctrine:
+In the Kubuntu guest, session doctrine is:
 
 - O.B.E.O.S. owns the session
 - Plasma is a managed workspace, not a second authority
-- `blackfong desktop start` enters managed Blackcomputer workspace mode
+- `blackfong desktop start` enters managed Blackcomputer workspace mode through systemd
 - `blackfong home` returns the machine to the O.B.E.O.S. home surface
 
 Bootstrap doctrine:
@@ -204,12 +227,12 @@ The v0.9 stabilization branch freezes these rules:
 
 - canonical child projects are pinned submodules rather than duplicated editable copies
 - OBEOS components declare `obeos.manifest.json` schema v1
-- component discovery is manifest-driven
+- `obeos_ecosystem.toml` is the runtime authority for first-party project inventory, commands, health checks, and knowledge collections; `obeos.manifest.json` describes an individual component and is validated/discovered separately, without auto-registering projects or starting services
 - cross-component health uses OBEOS Health Contract v1 with MaxPayne as aggregator
 - cross-component events use OBEOS Event Contract v1
 - D.A.I.S.E. is model-led; memory, retrieval, system state, and tools provide context rather than replacement intelligence
 - release-facing identity uses O.B.E.O.S., Blackfong, Blackcomputer, and D.A.I.S.E.
-- the shipping installer targets Kubuntu 24.04 LTS + KDE Plasma
+- the Kubuntu 24.04 LTS + KDE Plasma installer path is boot-untested and is not yet shipping-ready
 
 See `docs/obeos-integration-stabilization-phase.md` and `docs/obeos-v0.9-release-gate.md`.
 
@@ -224,7 +247,7 @@ This repo already contains:
 - a VM checklist and acceptance snapshot path
 - an installer-plan validation service
 
-The v0.9 release candidate remains gated on passing the full integration matrix and producing fresh release evidence from a clean checkout.
+The external installer now targets Kubuntu 24.04 LTS + KDE Plasma. It remains boot-untested; the v0.9 release candidate is also gated on the full integration matrix and fresh evidence from a clean checkout.
 
 ## Architecture Summary
 

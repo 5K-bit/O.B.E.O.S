@@ -1,11 +1,12 @@
 # Next patch — outstanding fixes
 
-Updated 2026-09-17 (third session the same day), on
-`agent/integration-stabilization-v0.9`. The previous snapshot's "next thing
-to pick up" is resolved, and resolving it exposed a contract conflict that
-this session settled. P0/P1/P1b/P7 stay **[RESOLVED]** as recorded before and
-are summarised only briefly here; the sections that changed are P1c (new),
-P4 (now mostly done), P8 (new) and P9 (new).
+Historical handoff snapshot, last updated 2026-09-17 on
+`agent/integration-stabilization-v0.9`. Its environment counts, branch state,
+and test placeholder are not current evidence. Use
+[`obeos-setpoint-plan.md`](obeos-setpoint-plan.md) for the current integration
+status and revalidate any open item below before acting on it. The original
+P0/P1/P1b/P7 entries remain historical decisions; P1c, P4, P8 and P9 record
+the state observed during that older handoff.
 
 **Note on this file**: it is untracked (`git status` shows
 `?? docs/next-patch-readme.md`). That is exactly why the previous snapshot
@@ -295,8 +296,8 @@ looked slow. Root-caused live via computer-use screen control plus reading
 - **Earth is no longer auto-launched with the workspace.** Root cause:
   `desktop_shell.py`'s top-of-file shim used to redirect to
   `earth.desktop.main()` whenever `--classic` was absent — so a bare
-  `python desktop_shell.py` (what `blackfong desktop start` runs) silently
-  became Earth, not the workspace, every time. Earth's own "Classic
+  `python desktop_shell.py` (and `blackfong desktop workspace`, which launches
+  that script) silently became Earth, not the workspace, every time. Earth's own "Classic
   Workspace" button then spawned a second `desktop_shell.py --classic`
   process behind it — hence "three things open at once." Fixed by flipping
   the default: the shim now only fires on `--earth`, so the workspace is
@@ -362,7 +363,7 @@ looked slow. Root-caused live via computer-use screen control plus reading
   around the "incomplete_stream" error metadata for when the fallback logic
   (if it ever existed) was removed, before writing new code either way.
 - Confirm `npm run build` was run for the Earth `App.tsx` fix above, and
-  that `blackfong desktop start` / `blackfong desktop earth` / the two new
+  that `blackfong desktop workspace` / `blackfong desktop earth` / the two new
   "Start ..." buttons all behave as intended on the operator's machine —
   none of this session's UI-launch changes have been runtime-verified yet,
   only compiled/syntax-checked. **Update: `npm run build` was confirmed

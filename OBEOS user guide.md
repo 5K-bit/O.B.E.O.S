@@ -49,8 +49,23 @@ python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
 python -m blackfong_ecosystem.cli init
+python desktop_shell.py
+```
+
+Normal chat also requires the local Ollama service and the configured default
+model, `llama3.2:3b`. Confirm it with `ollama list`; if the model is missing,
+pull it once with `ollama pull llama3.2:3b`. Python package installation does
+not install the model. Workspace warms the selected model during startup; you
+can send your first message immediately and it will be sent when warmup finishes.
+If warmup fails, Workspace still makes one normal chat attempt. See
+`docs/DAISE-LOCAL-RECOVERY.md` for recovery and `docs/operator-env.md` for model
+runtime settings.
+
+`verify automated` runs the full pytest suite and is a maintainer check, not a
+normal startup step. Run it when validating a code change:
+
+```powershell
 python -m blackfong_ecosystem.cli verify automated
-python -m blackfong_ecosystem.cli desktop workspace
 ```
 
 ### Optional Thoughtglass HUD
@@ -69,22 +84,33 @@ Default HUD address:
 
 ```powershell
 blackfong init
+# Maintainer only: runs the full pytest suite.
 blackfong verify automated
 blackfong verify surfaces
 blackfong verify integrations
+# Maintainer release sweep; includes automated verification.
 blackfong verify full
 ```
 
 ### Surfaces
 
+Launch the native Workspace on Windows or Kubuntu with:
+
+```powershell
+blackfong desktop workspace
+python desktop_shell.py
+blackfong desktop earth
+blackfong hud
+blackfong tui
+```
+
+The following commands control the **Kubuntu guest's systemd session**; they do not launch or control the Windows Workspace:
+
 ```powershell
 blackfong desktop status
 blackfong desktop start
-blackfong desktop workspace
 blackfong desktop stop
 
-blackfong hud
-blackfong tui
 blackfong home
 ```
 
@@ -119,9 +145,9 @@ blackfong install-plan status
 blackfong install-plan validate --profile amd64-pc
 ```
 
-## Desktop Mode Contract
+## Kubuntu Guest Desktop Mode Contract
 
-`blackfong desktop start` should be understood as:
+Inside the Kubuntu guest, `blackfong desktop start` should be understood as:
 
 **enter managed Blackcomputer workspace mode**
 
