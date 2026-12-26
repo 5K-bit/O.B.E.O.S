@@ -1,0 +1,179 @@
+"""Prompt shape rules that keep a local model's cached conversation usable between turns."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from blackfong_ecosystem import backend_warmup, chat_backends
+from blackfong_ecosystem.chat_backends import OllamaChatBackend, fold_turn_notes
+from blackfong_ecosystem.config import ChatSettings
+from blackfong_ecosystem.conversation_memory import ConversationMemoryService
+from blackfong_ecosystem.daise_identity import CHAT_SYSTEM_PROMPT
+from blackfong_ecosystem.memory_retrieval import is_on_subject, subject_words
+from blackfong_ecosystem.storage import EventStore, NullVectorStore
+
+
+def _message(role: str, content: str) -> dict:
+    return {"role": role, "content": content}
+
+
+HISTORY = [_message("system", "rules"), _message("user", "q1"), _message("assistant", "a1")]
+
+
+@pytest.fixture
+def memory(tmp_path: Path) -> ConversationMemoryService:
+    return ConversationMemoryService(
+        event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore()
+    )
+
+
+@pytest.fixture
+def posted(monkeypatch):
+    payloads: list[dict] = []
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"model": payloads[-1]["model"]}
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def close(self):
+            return None
+
+        def post(self, url, json):
+            payloads.append(json)
+            return Response()
+
+    monkeypatch.setattr(chat_backends, "client_for", lambda *a, **k: Client())
+    monkeypatch.setattr(backend_warmup, "client_for", lambda *a, **k: Client())
+    return payloads
+
+
+def test_changing_notes_leave_everything_before_the_new_message_identical():
+    dry = fold_turn_notes([*HISTORY, _message("system", "dry"), _message("user", "q2")])
+    wet = fold_turn_notes([*HISTORY, _message("system", "wet"), _message("user", "q2")])
+
+    assert dry[:-1] == wet[:-1] == HISTORY
+    assert "dry" in dry[-1]["content"] and dry[-1]["content"].endswith("q2")
+    assert "not written by the user" in dry[-1]["content"]
+
+
+def test_fold_does_not_alter_its_input_or_a_prompt_without_notes():
+    messages = [*HISTORY, _message("user", "q2")]
+    assert fold_turn_notes(messages) == messages
+
+    with_notes = [*HISTORY, _message("system", "note"), _message("user", "q2")]
+    fold_turn_notes(with_notes)
+    assert with_notes[-1]["content"] == "q2"
+
+
+def test_history_window_start_moves_once_per_block_not_every_turn(memory):
+    session_id = memory.create_session_id()
+    starts = []
+    for index in range(12):
+        correlation_id = memory.create_correlation_id()
+        memory.persist_user_turn(session_id=session_id, correlation_id=correlation_id, text=f"q{index}")
+        memory.persist_agent_response(
+            session_id=session_id, correlation_id=correlation_id, agent_name="daise",
+            response_text=f"a{index}", confidence=0.9,
+        )
+        limit = memory._stable_transcript_limit(session_id, 6)
+        window = memory.get_session_messages(session_id, limit=limit)
+        assert len(window) <= 11
+        assert window[-1]["text"] == f"a{index}"
+        starts.append(window[0]["event_id"])
+
+    assert len(set(starts)) == 4
+
+
+def test_latest_requested_name_replaces_the_earlier_one(memory):
+    session_id = memory.create_session_id()
+    for text in ('Call me "Five". We are working on the HUD.', "you can call me by my name Louis."):
+        memory.persist_user_turn(
+            session_id=session_id, correlation_id=memory.create_correlation_id(), text=text
+        )
+
+    for query_memories in (None, list(reversed(memory.list_global_memories(query="", limit=8)))):
+        profile = memory.operator_profile_snapshot(session_id=session_id, global_memories=query_memories)
+        assert profile["preferred_name"] == "Louis"
+        assert not any("Five" in fact for fact in profile["fact_statements"])
+
+
+def test_priming_sends_the_finished_exchange_without_private_notes(posted):
+    messages = [*HISTORY, _message("system", "secret note"), _message("user", "q2")]
+    thread = OllamaChatBackend(model="m").prime_next_turn(
+        messages, "q2", "a2", fold_turn_notes=True, num_ctx=8192, num_gpu=0
+    )
+    thread.join(timeout=5)
+
+    (payload,) = posted
+    assert payload["messages"][:5] == [*HISTORY, _message("user", "q2"), _message("assistant", "a2")]
+    assert "secret note" not in str(payload)
+    # A different num_ctx or num_gpu would make Ollama reload the model.
+    assert payload["options"] == {"num_ctx": 8192, "num_predict": 1, "num_gpu": 0}
+
+
+def test_warmup_reads_the_same_instructions_a_real_turn_sends(posted):
+    assert backend_warmup.warm_selected_model()["status"] == "ready"
+    assert posted[0]["messages"][0] == _message("system", CHAT_SYSTEM_PROMPT)
+
+
+def test_default_ollama_address_skips_the_windows_ipv6_lookup():
+    assert ChatSettings().ollama_url == "http://127.0.0.1:11434"
+
+
+class NearestNeighbours:
+    """Like a real index: always returns something, however unrelated."""
+
+    def __init__(self, text: str, path: str = "notes.md", relevance: float = 0.45):
+        self.searches = 0
+        self.hit = {
+            "id": "n1", "text": text, "relevance": relevance, "distance": 1.0, "metadata": {"path": path},
+        }
+
+    def search(self, query, k=4, **kwargs):
+        self.searches += 1
+        return [dict(self.hit)]
+
+    def upsert(self, **kwargs):
+        return None
+
+
+@pytest.mark.parametrize("text", ["hi", "hello there", "what time is it", "why that one", "thanks"])
+def test_small_talk_does_not_search_the_knowledge_index(memory, text):
+    memory.vector_store = NearestNeighbours("Brutal murders in New York.")
+    result = memory._retrieve_semantic_context(
+        query=text, retrieval_profile="standard", skip_vector_search=False
+    )
+    assert result["context"] == ""
+    assert memory.vector_store.searches == 0
+
+
+def test_unrelated_and_library_neighbours_are_dropped_but_relevant_ones_stay(memory):
+    def context(query, **neighbour):
+        memory.vector_store = NearestNeighbours(**neighbour)
+        return memory._retrieve_semantic_context(
+            query=query, retrieval_profile="standard", skip_vector_search=False
+        )["context"]
+
+    question = "how does the frame bridge connect"
+    assert context(question, text="Brutal murders in New York.", relevance=0.6) == ""
+    assert "polls the hub" in context(question, text="The frame bridge polls the hub.")
+    library = "C:/x/venv/Lib/site-packages/frame/bridge.py"
+    assert context(question, text="The frame bridge class.", path=library, relevance=0.9) == ""
+
+
+def test_one_shared_word_needs_a_close_match():
+    subjects = subject_words("my day was rough")
+    assert subjects == {"rough"}
+    assert not is_on_subject({"text": "a rough night in the alley", "relevance": 0.45}, subjects, [])
+    assert is_on_subject({"text": "a rough night in the alley", "relevance": 0.55}, subjects, [])

@@ -79,6 +79,9 @@ AGENT_MEMORY_PROFILES: Dict[str, Dict[str, Any]] = {
 }
 
 
+SESSION_MESSAGE_TYPES = ("agent_query", "agent_response", "operator_action_result")
+
+
 class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
     """Shared session and global memory service for the chat surfaces."""
 
@@ -442,6 +445,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         else:
             prompt_budget_tokens = prompt_budget_tokens or chat_settings.deep_prompt_budget_tokens
 
+        if resolved_retrieval_profile == "standard" and prompt_mode != "quick_compact":
+            transcript_limit = self._stable_transcript_limit(session_id, transcript_limit)
         session_messages = self.get_session_messages(session_id, limit=transcript_limit * 2)
         session_messages = [message for message in session_messages
                             if message.get("prompt_eligible", True)]
@@ -1407,10 +1412,19 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             "vector_authority": str(paths.vector_db_path),
         }
 
+    def _stable_transcript_limit(self, session_id: str, window: int) -> int:
+        """Keep ``window`` to ``2 * window - 1`` messages, dropping old ones a block at a time.
+
+        A window that slides every turn changes the start of the prompt every turn, so the
+        model's cached conversation is thrown away each time. This moves it once per block.
+        """
+        total = self.event_store.count_events(session_id=session_id, types=SESSION_MESSAGE_TYPES)
+        return window + (total % window) if total >= window else window
+
     def get_session_messages(self, session_id: str, limit: int = 200) -> List[Dict[str, Any]]:
         events = self.event_store.list_events_for_session(
             session_id,
-            types=["agent_query", "agent_response", "operator_action_result"],
+            types=SESSION_MESSAGE_TYPES,
             ascending=False,
             limit=limit,
         )
@@ -3451,7 +3465,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             )
         )
         fact_statements: List[str] = []
-        preferred_name = ""
+        preferred_name = self._latest_stated_operator_name()
         operator_role = ""
         assistant_identity = ""
         for item in memories:
@@ -3499,6 +3513,12 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
 
         fallback_facts = self._recent_operator_facts(limit=4)
         fact_statements = self._unique_grounded_memory_items(fact_statements + fallback_facts, limit=5)
+        if preferred_name:
+            # An older "call me X" is superseded, not a second fact.
+            fact_statements = [
+                fact for fact in fact_statements
+                if self._extract_operator_preferred_name(fact) in {"", preferred_name}
+            ]
         if not preferred_name:
             for fact in fact_statements:
                 preferred_name = self._extract_operator_preferred_name(fact)
@@ -3659,9 +3679,20 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 return fallback_snapshot
         return fallback_snapshot
 
+    def _latest_stated_operator_name(self) -> str:
+        """The name from the operator's most recent "call me ..." fact, if any."""
+        for event in self.event_store.list_events_by_type("knowledge_ingested", limit=100):
+            if str(event.payload.get("memory_kind") or "") != "operator_fact":
+                continue
+            name = self._extract_operator_preferred_name(str(event.payload.get("text") or ""))
+            if name:
+                return name
+        return ""
+
     def _recent_operator_facts(self, *, limit: int = 4) -> List[str]:
         facts: List[str] = []
-        for event in reversed(self.event_store.list_events_by_type("agent_query", limit=240)):
+        # Newest first, so the latest statement wins when the limit is reached.
+        for event in self.event_store.list_events_by_type("agent_query", limit=240):
             text = self._clean_grounded_memory_text(str(event.payload.get("text") or ""))
             lowered = text.lower()
             if not lowered:
@@ -5464,6 +5495,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             selected_agent = str(payload.get("selected_agent") or "").strip()
             if not selected_agent:
                 continue
+            if selected_agent.lower() in {"jarvis", "daise"}:
+                return {}  # ordinary conversation: no specialist lane to continue
             return {
                 "event_id": event.id,
                 "selected_agent": selected_agent,

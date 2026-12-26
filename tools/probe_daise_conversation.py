@@ -27,6 +27,9 @@ try:  # pragma: no cover - depends on the host console
 except Exception:
     pass
 
+# Test this checkout's code, whichever environment runs the script.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 TURNS = [
     ("hi", "greeting"),
     ("hi", "greeting repeated -- must differ from the first"),
@@ -44,6 +47,8 @@ def main() -> int:
         default="standard",
         help="Chat mode to exercise (default: standard). The desktop streams in either mode.",
     )
+    parser.add_argument("--max-first-token", type=float, default=5.0, help="Seconds allowed before the first word.")
+    parser.add_argument("--pause", type=float, default=6.0, help="Seconds between turns, as if reading the reply.")
     args = parser.parse_args()
 
     from blackfong_ecosystem.config import chat_settings, llamacpp_settings
@@ -130,6 +135,14 @@ def main() -> int:
     from blackfong_ecosystem.operator_chat import OperatorChatService
     from blackfong_ecosystem.operator_session import create_detached_session_id
 
+    from blackfong_ecosystem.backend_warmup import warm_selected_model
+    from blackfong_ecosystem.orchestrator_loader import load_unified_orchestrator
+
+    # Every surface does both at startup, before the operator can type.
+    started = time.perf_counter()
+    load_unified_orchestrator(required=True, instance=True)
+    warm = warm_selected_model()
+    print(f"startup       : {time.perf_counter() - started:.1f}s (model {warm.get('status')})")
     service = OperatorChatService()
     session_id = create_detached_session_id()
     print(f"acceptance session: {session_id}")
@@ -137,11 +150,14 @@ def main() -> int:
     models: list[str] = []
     errors: list[str] = []
     completed_payloads: list[dict] = []
+    first_tokens: list[float] = []
 
     for index, (message, intent) in enumerate(TURNS, start=1):
         print("=" * 72)
         print(f"TURN {index}: {message!r}   [{intent}]")
         print("=" * 72)
+        if index > 1:
+            time.sleep(max(0.0, args.pause))
         started = time.perf_counter()
         first_token_ms = None
         streamed_chunks: list[str] = []
@@ -167,6 +183,8 @@ def main() -> int:
             print(f"  RAISED {type(exc).__name__}: {exc}")
             return 1
         wall_ms = (time.perf_counter() - started) * 1000
+        if first_token_ms is not None:
+            first_tokens.append(first_token_ms)
         session_id = payload.get("session_id") or session_id
         completed_payloads.append(payload)
 
@@ -226,6 +244,18 @@ def main() -> int:
         ("the two 'hi' replies differ", bool(first) and first != second),
         ("no 'Local evidence summary' label", not any("Local evidence summary" in r for r in replies)),
         ("no turn reported an error", not errors),
+        (
+            f"first token within {args.max_first_token:g}s on every turn",
+            len(first_tokens) == len(TURNS) and max(first_tokens) <= args.max_first_token * 1000,
+        ),
+        (
+            "no reply mentions its private notes or explains words instead of answering",
+            not any(
+                marker in reply.lower()
+                for reply in replies
+                for marker in ("private note", "function word", "end of notes", "local runtime facts", "for this turn:")
+            ),
+        ),
     ]
     for label, ok in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {label}")

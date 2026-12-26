@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -13,6 +14,30 @@ from .cancellation import RequestCancelled, cancellation_resource, raise_if_canc
 from .config import chat_settings
 from .http_clients import client_for
 from .ollama_models import filter_model_chain
+
+
+def fold_turn_notes(messages: Sequence[Dict[str, str]]) -> list[Dict[str, str]]:
+    """Move every system message after the first into the final user message.
+
+    Ollama templates such as llama3.2's hoist all system messages to the top of the
+    prompt. Notes that change each turn then sit ahead of the history, so the cached
+    prefix ends there and the model re-reads the whole conversation (17-30 tokens/s on
+    a laptop CPU). Next to the user's text, only the new turn has to be read.
+    """
+    items = [dict(message) for message in messages]
+    if len(items) < 3 or items[-1].get("role") != "user":
+        return items
+    notes = [str(m.get("content") or "").strip() for m in items[1:-1] if m.get("role") == "system"]
+    notes = [note for note in notes if note]
+    if not notes:
+        return items
+    kept = [items[0]] + [m for m in items[1:-1] if m.get("role") != "system"]
+    final = items[-1]
+    final["content"] = (
+        "[Private notes, not written by the user]\n" + "\n\n".join(notes)
+        + "\n[End of notes]\n\n" + str(final.get("content") or "")
+    )
+    return [*kept, final]
 
 
 def is_chain_retry_error(exc: Exception) -> bool:
@@ -107,7 +132,7 @@ class OllamaChatBackend(BaseChatBackend):
         max_attempts = max(1, int(options.get("max_attempts") or 2))
         retry_read_timeout = bool(options.get("retry_read_timeout", True))
         invocation_mode = str(options.get("mode") or "default")
-        messages_list = list(messages)
+        messages_list = fold_turn_notes(messages) if options.get("fold_turn_notes") else list(messages)
         prompt_chars = sum(len(str(message.get("content", ""))) for message in messages_list)
         approx_prompt_tokens = max(1, prompt_chars // 4) if prompt_chars else 0
         effective_model = str(options.get("model") or self.model)
@@ -302,6 +327,46 @@ class OllamaChatBackend(BaseChatBackend):
             },
         )
 
+    def prime_next_turn(
+        self, messages: Sequence[Dict[str, str]], user_input: str, reply: str, **options: Any
+    ) -> Optional[threading.Thread]:
+        """Have Ollama read the finished exchange while the operator reads the reply.
+
+        The next prompt carries this exchange without its private notes, so it is new text to
+        the model. Best effort: a failure only means the next turn reads it itself.
+        """
+        items = list(messages)
+        if not options.get("fold_turn_notes") or not items or not str(reply or "").strip():
+            return None
+        conversation = [items[0]] + [m for m in items[1:-1] if m.get("role") != "system"]
+        conversation += [{"role": "user", "content": user_input}, {"role": "assistant", "content": reply}]
+        # Templates open a new assistant turn after the last message; ending on a user message keeps
+        # the reply itself closed exactly as the next real prompt will have it.
+        conversation.append({"role": "user", "content": "ok"})
+        payload_options: Dict[str, Any] = {
+            "num_ctx": int(options.get("num_ctx") or self.num_ctx), "num_predict": 1,
+        }
+        if options.get("num_gpu") is not None:
+            payload_options["num_gpu"] = int(options["num_gpu"])
+        payload = {
+            "model": options.get("model") or self.model,
+            "messages": conversation,
+            "stream": False,
+            "keep_alive": str(options.get("keep_alive") or self.keep_alive),
+            "options": payload_options,
+        }
+
+        def run() -> None:
+            try:
+                with client_for(self.base_url, timeout=httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=2.0)) as client:
+                    client.post(f"{self.base_url}/api/chat", json=payload)
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=run, name="ollama-prime", daemon=True)
+        thread.start()
+        return thread
+
     def generate_stream(
         self,
         messages: Sequence[Dict[str, str]],
@@ -317,7 +382,7 @@ class OllamaChatBackend(BaseChatBackend):
         raw_num_gpu = options.get("num_gpu")
         effective_num_gpu = int(raw_num_gpu) if raw_num_gpu is not None else None
         invocation_mode = str(options.get("mode") or "stream")
-        messages_list = list(messages)
+        messages_list = fold_turn_notes(messages) if options.get("fold_turn_notes") else list(messages)
         prompt_chars = sum(len(str(message.get("content", ""))) for message in messages_list)
         approx_prompt_tokens = max(1, prompt_chars // 4) if prompt_chars else 0
         payload = {

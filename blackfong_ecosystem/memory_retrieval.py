@@ -1,10 +1,42 @@
 """Semantic retrieval orchestration behind ConversationMemoryService."""
 
 from __future__ import annotations
+import re
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 from .retrieval_profiles import retrieval_profile_settings
 from .storage import NullVectorStore
+
+
+# Words that carry a conversation but name nothing to look up.
+_CONVERSATIONAL_WORDS = frozenset(
+    """
+    a about again all also am an and any are as at be been being but by can could day did do does doing
+    done for from get give go going good got great had has have hello help her here hey hi him his how i
+    if in into is it its just know let like look make many may maybe me mean mine more morning much my
+    need night no not now of off oh ok okay on one or our out over please really right said same say see
+    she should show so some something still sure talk tell thank thanks that the their them then there
+    these they thing things think this those time to today tonight too up us very want was way we well
+    were what when where which who why will with work working would yeah yes you your daise
+    """.split()
+)
+_THIRD_PARTY_PATH = re.compile(r"(?:^|[\\/])(?:site-packages|node_modules|\.?venv[^\\/]*)[\\/]", re.IGNORECASE)
+_STRONG_RELEVANCE = 0.5
+
+
+def subject_words(query: str) -> set[str]:
+    """Words in a message that name something the knowledge index could hold."""
+    words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019.]", "", str(query or "").lower()))
+    return {word for word in words if len(word) > 2 and word not in _CONVERSATIONAL_WORDS}
+
+
+def is_on_subject(hit: Dict[str, Any], subjects: set[str], hinted_collections: Sequence[str]) -> bool:
+    """Whether a nearest neighbour is about the question, rather than merely the least distant."""
+    if hit.get("collection") and hit["collection"] in hinted_collections:
+        return True
+    text = f"{hit.get('title') or ''} {hit.get('text') or ''}".lower()
+    shared = sum(1 for word in subjects if re.search(rf"\b{re.escape(word)}", text))
+    return shared >= 2 or (shared == 1 and float(hit.get("relevance") or 0.0) >= _STRONG_RELEVANCE)
 
 
 class SemanticRetrieval:
@@ -41,6 +73,12 @@ class SemanticRetrieval:
 
         query_tokens = self._tokenize(query)
         hinted_collections = self._detect_collection_hints(query)
+        # Ordinary chat only. A search always returns neighbours, so small talk would otherwise be
+        # answered from whatever the index holds most of. Deep and architecture turns ask for breadth.
+        subjects = subject_words(query)
+        ordinary_chat = retrieval_profile == "standard"
+        if ordinary_chat and not subjects and not hinted_collections:
+            return empty
         query_started = time.perf_counter()
         try:
             results = self.vector_store.search(query, k=max(vector_k * 3, vector_k))
@@ -82,6 +120,11 @@ class SemanticRetrieval:
             )
             if enriched is not None:
                 annotated_hits.append(enriched)
+        annotated_hits = [
+            hit for hit in annotated_hits
+            if not _THIRD_PARTY_PATH.search(str((hit.get("citation") or {}).get("source_path") or ""))
+            and (not ordinary_chat or is_on_subject(hit, subjects, hinted_collections))
+        ]
         deduped_hits = self._dedupe_semantic_hits(annotated_hits)
         deduped_hits.sort(
             key=lambda item: (float(item["score"]), float(item["relevance"])),

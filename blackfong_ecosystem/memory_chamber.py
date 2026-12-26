@@ -11,6 +11,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import thread as _pool_thread
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -332,6 +333,10 @@ def _read_text(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         return path.read_text(encoding="utf-8", errors="ignore")
+
+
+class _ReindexAbandoned(Exception):
+    """The interpreter is exiting; the index is derived data and is rebuilt on the next start."""
 
 
 class MemoryChamberService:
@@ -1767,6 +1772,9 @@ class MemoryChamberService:
             )
             self._schedule_graph_prewarm(reason="reindex")
             return {"status": "ok", "run_id": run_id, "counts": counts, "roots": [str(root) for root in watch_roots]}
+        except _ReindexAbandoned:
+            self._set_status(state="cold", updated_at=time.time(), queue_depth=0)
+            return {"status": "abandoned", "run_id": run_id}
         except Exception as exc:
             logger.exception("memory_chamber_reindex_failed")
             failed_at = time.time()
@@ -1803,6 +1811,10 @@ class MemoryChamberService:
         doc_reference_targets: Dict[str, List[str]] = {}
 
         for document in documents:
+            # Python joins pool threads at exit, so a first-run index would keep a finished
+            # command running for minutes.
+            if getattr(_pool_thread, "_shutdown", False):
+                raise _ReindexAbandoned()
             doc_node_id = f"document:{document['id']}"
             self._accumulate_node(
                 node_map,

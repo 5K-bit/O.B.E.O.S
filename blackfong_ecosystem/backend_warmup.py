@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Optional, Sequence
 import httpx
 
 from .config import chat_settings
+from .daise_identity import CHAT_SYSTEM_PROMPT
 from .http_clients import client_for
 from .cancellation import CancellationToken, cancellation_scope, cancellation_resource, raise_if_cancelled, RequestCancelled
 
@@ -26,16 +27,20 @@ def warm_ollama_model(
     target_model = model or chat_settings.model_for_agent("daise")
     target_keep_alive = keep_alive or chat_settings.fast_keep_alive
     base_url = chat_settings.ollama_url.rstrip("/")
-    options = {"num_predict": 8, "num_ctx": chat_settings.daise_num_ctx}
+    options = {"num_predict": 1, "num_ctx": chat_settings.daise_num_ctx}
     use_daise_runtime = (
         chat_settings.daise_backend == "ollama"
         and target_model == chat_settings.model_for_agent("daise")
     )
     if use_daise_runtime:
         options["num_gpu"] = chat_settings.daise_num_gpu
+    messages = [{"role": "user", "content": "hi"}]
+    if use_daise_runtime:
+        # Read the static instructions now, so the first real turn finds them cached.
+        messages.insert(0, {"role": "system", "content": CHAT_SYSTEM_PROMPT})
     payload = {
         "model": target_model,
-        "messages": [{"role": "user", "content": "ping"}],
+        "messages": messages,
         "stream": False,
         "keep_alive": target_keep_alive,
         "options": options,

@@ -721,14 +721,25 @@ class EventStore:
             rows = q.all()
             return [self._row_to_event(row) for row in rows]
 
-    def count_events(self, *, type: Optional[str] = None, source: Optional[str] = None) -> int:
-        """Count events with optional source/type filters."""
+    def count_events(
+        self,
+        *,
+        type: Optional[str] = None,
+        source: Optional[str] = None,
+        session_id: Optional[str] = None,
+        types: Optional[Iterable[str]] = None,
+    ) -> int:
+        """Count events with optional source/type/session filters."""
         with self.session() as s:
             q = s.query(EventModel)
             if type is not None:
                 q = q.filter(EventModel.type == type)
             if source is not None:
                 q = q.filter(EventModel.source == source)
+            if session_id is not None:
+                q = q.filter(EventModel.session_id == session_id)
+            if types is not None:
+                q = q.filter(EventModel.type.in_(set(types)))
             return q.count()
 
     @staticmethod

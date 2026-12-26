@@ -813,8 +813,16 @@ class FrameBridgeService:
                 import httpx
 
                 async with httpx.AsyncClient(timeout=60.0) as client:
-                    # A prompt-less generate loads the model and keeps it resident.
-                    await client.post(f"{base}/api/generate", json={"model": model, "keep_alive": "30m"})
+                    # A prompt-less generate loads the model and keeps it resident. The options must
+                    # match a real turn's: Ollama reloads the model when num_ctx or num_gpu differ.
+                    await client.post(f"{base}/api/generate", json={
+                        "model": model,
+                        "keep_alive": "30m",
+                        "options": {
+                            "num_ctx": chat_settings.daise_num_ctx,
+                            "num_gpu": chat_settings.daise_num_gpu,
+                        },
+                    })
         except Exception:
             logger.warning("frame_model_warmup_failed", exc_info=True)
 

@@ -29,7 +29,8 @@ class Paths:
 
     @staticmethod
     def from_root(root: Path) -> "Paths":
-        data_root = root / "data"
+        # The override lets tests and probes run without touching the operator's real history.
+        data_root = Path(os.getenv("BLACKFONG_DATA_ROOT") or root / "data")
         artifacts_root = data_root / "artifacts"
         capsules_root = artifacts_root / "capsules"
         events_db = data_root / "events.db"
@@ -152,7 +153,8 @@ class ChatSettings:
     """Runtime settings for the local chat and memory stack."""
 
     backend: str = "ollama"
-    ollama_url: str = "http://localhost:11434"
+    # Not "localhost": Windows tries IPv6 first, which costs 2 s on every request.
+    ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.2:3b"
     # D.A.I.S.E. used to speak through gemma4-heretic:latest via the dedicated
     # llama.cpp server below. That model is a community abliterated fine-tune;
@@ -373,7 +375,7 @@ class ChatSettings:
             earth_explanation_timeout=float(os.getenv("BLACKFONG_EARTH_EXPLANATION_TIMEOUT", "120")),
             earth_explanation_num_predict=int(os.getenv("BLACKFONG_EARTH_EXPLANATION_NUM_PREDICT", "300")),
             earth_evidence_chars=int(os.getenv("BLACKFONG_EARTH_EVIDENCE_CHARS", "6000")),
-            ollama_url=os.getenv("BLACKFONG_OLLAMA_URL", "http://localhost:11434"),
+            ollama_url=os.getenv("BLACKFONG_OLLAMA_URL", "http://127.0.0.1:11434"),
             ollama_model=default_model,
             ollama_timeout=default_timeout,
             ollama_keep_alive=default_keep_alive,
