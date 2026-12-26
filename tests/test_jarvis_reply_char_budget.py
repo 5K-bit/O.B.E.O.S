@@ -52,3 +52,16 @@ def test_routing_backend_honours_fallbacks_for_an_explicit_model():
     assert backend._model_chain({"model": "llama3.2:1b", "model_fallbacks": ["llama3.2:3b"]}) == ["llama3.2:1b", "llama3.2:3b"]
     assert backend._model_chain({"model": "llama3.2:1b"}) == ["llama3.2:1b"]  # unchanged legacy behaviour
     assert backend._model_chain({}) == ["llama3.2:3b", "qwen2.5-coder:3b"]
+
+
+def test_lens_prompt_drops_log_noise_but_keeps_memory():
+    agent = ja.JARVISAgent.__new__(ja.JARVISAgent)
+    memory = {"prompt_context": "Relevant global memory:\n- The boiler code is 4417\n\n"
+              "Recent ecosystem events:\n- daise/routing_decision: Routing chose jarvis from 5 candidates."}
+
+    def sent(**extra):
+        messages, _ = agent._build_chat_messages("What is the boiler code?", {"memory_context": memory, **extra})
+        return "\n".join(m["content"] for m in messages)
+
+    assert "4417" in sent(reply_char_budget=220) and "Routing chose" not in sent(reply_char_budget=220)
+    assert "Routing chose" in sent()  # other surfaces are unchanged

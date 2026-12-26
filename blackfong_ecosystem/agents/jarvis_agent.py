@@ -1114,6 +1114,12 @@ class JARVISAgent(Agent):
             guidance_kind=guidance_kind,
         )
         omitted_prompt_sections: set[str] = set()
+        if _reply_char_budget(context):
+            # On a lens these only echo the question and the hub's own log lines, at ~5 s of reading per
+            # turn on this CPU. Memory, verified facts and the real exchange still reach the model.
+            omitted_prompt_sections.update(
+                {"Recent ecosystem events", "Conversational stance", "Conversation continuity"}
+            )
         compacted_prompt_sections: set[str] = set()
         if add_followup_guidance:
             omitted_prompt_sections.update({"Conversation continuity", "Specialist continuity"})

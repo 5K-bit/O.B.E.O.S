@@ -69,6 +69,18 @@ function handle_audio_subscription(msg)
     return false
 end
 
+-- bluetooth.send raises while the radio is busy. Dropping the packet loses speech, so retry
+-- (bounded to ~1 s in case the link is gone).
+function send_reliably(packet)
+    for _ = 1, 400 do
+        if pcall(frame.bluetooth.send, packet) then
+            return true
+        end
+        frame.sleep(0.0025)
+    end
+    return false
+end
+
 function handle_parser_items()
     local items_ready = data.process_raw_items()
     local audio_change = nil
@@ -144,7 +156,8 @@ function app_loop()
     local audio_streaming = false
     local imu_streaming = false
     local audio_data = ''
-    local mtu = frame.bluetooth.max_length()
+    -- One byte of each packet is the message flag; the rest must be an even number of audio bytes.
+    local mtu = frame.bluetooth.max_length() - 1
     if mtu % 2 == 1 then
         mtu = mtu - 1
     end
@@ -177,24 +190,24 @@ function app_loop()
             for i = 1, 20 do
                 audio_data = frame.microphone.read(mtu)
                 if audio_data == nil then
-                    pcall(frame.bluetooth.send, string.char(AUDIO_DATA_FINAL_MSG))
-                    frame.sleep(0.0025)
+                    send_reliably(string.char(AUDIO_DATA_FINAL_MSG))
                     audio_streaming = false
                     break
-                elseif audio_data ~= '' then
-                    pcall(frame.bluetooth.send, string.char(AUDIO_DATA_NON_FINAL_MSG) .. audio_data)
-                    frame.sleep(0.0025)
+                elseif audio_data == '' then
+                    frame.sleep(0.005)
+                    break
+                else
+                    send_reliably(string.char(AUDIO_DATA_NON_FINAL_MSG) .. audio_data)
                 end
             end
-        end
-
-        if imu_streaming then
-            imu.send_imu_data(IMU_DATA_MSG)
-        end
-
-        last_auto_exp = run_auto_exp_if_elapsed(last_auto_exp, 0.1)
-        last_batt_update = battery.send_batt_if_elapsed(last_batt_update, 120)
-        if not audio_streaming then
+        else
+            -- Motion, exposure and battery work wait while recording: the microphone buffer only
+            -- holds ~2 s and these compete with speech for the same radio.
+            if imu_streaming then
+                imu.send_imu_data(IMU_DATA_MSG)
+            end
+            last_auto_exp = run_auto_exp_if_elapsed(last_auto_exp, 0.1)
+            last_batt_update = battery.send_batt_if_elapsed(last_batt_update, 120)
             frame.sleep(0.1)
         end
     end

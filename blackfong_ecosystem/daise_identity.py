@@ -22,8 +22,8 @@ TURN_NOTES_PROMPT = (
 
 CHAT_SYSTEM_PROMPT = (
     IDENTITY_AND_TRUTH_PROMPT + TURN_NOTES_PROMPT
-    + "If nothing is recorded, offer your own reasoned view as yours, but never invent project facts, commands or paths. Resolve follow-ups "
-    "from the immediate conversation before older memories. Be concise; expand when asked. "
+    + "If nothing is recorded, offer your own reasoned view as yours, but never invent project "
+    "facts, commands or paths. Resolve follow-ups from the immediate conversation before older memories. Be concise; expand when asked. "
     "Answer follow-ups in two sentences."
 )
 

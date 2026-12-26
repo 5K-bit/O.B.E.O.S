@@ -177,7 +177,7 @@ class ChatSettings:
     daise_num_gpu: int = 0
     # Small-display turns (requests carrying reply_char_budget, e.g. Brilliant Frame) are short by
     # construction, so they use a smaller model first, with daise_model as fallback. Empty disables.
-    display_model: str = "llama3.2:1b"
+    display_model: str = "llama3.2:3b"
     # Earth's scene explanation has its own profile: a large evidence prompt on
     # whatever CPU the operator has, so it favours a small fast model over depth.
     earth_explanation_model: str = "gemma3:1b-it-qat"
@@ -369,7 +369,7 @@ class ChatSettings:
             daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "2048")),
             daise_num_ctx=int(os.getenv("BLACKFONG_DAISE_NUM_CTX", "8192")),
             daise_num_gpu=int(os.getenv("BLACKFONG_DAISE_NUM_GPU", "0")),
-            display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:1b").strip(),
+            display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:3b").strip(),
             earth_explanation_model=os.getenv("BLACKFONG_EARTH_EXPLANATION_MODEL", "gemma3:1b-it-qat"),
             earth_explanation_timeout=float(os.getenv("BLACKFONG_EARTH_EXPLANATION_TIMEOUT", "120")),
             earth_explanation_num_predict=int(os.getenv("BLACKFONG_EARTH_EXPLANATION_NUM_PREDICT", "300")),
