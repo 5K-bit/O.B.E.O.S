@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from typing import Any, Dict, List, Optional
 
 from .conversation_memory import ConversationMemoryService, conversation_memory_service
@@ -78,6 +79,10 @@ class OperatorChatService:
         orchestrator_context["input_modality"] = str(modality or "text").strip().lower() or "text"
         if stream_callback is not None:
             orchestrator_context["stream_callback"] = stream_callback
+        learner = getattr(self.memory_service, "learner", None)
+        turn_started_ms = int(time.time() * 1000)
+        if learner is not None:
+            learner.pause()
         try:
             with session_turn(session_id):
                 result = orchestrator.process_input(
@@ -88,6 +93,12 @@ class OperatorChatService:
         except SessionBusy as exc:
             return {"status": "error", "error": str(exc), "error_type": "session_busy",
                     "session_id": session_id, "request_id": request_id}
+        if learner is not None:
+            learner.turn_finished(
+                session_id=session_id,
+                origin=str(orchestrator_context["input_origin"]),
+                started_ms=turn_started_ms,
+            )
         result = dict(result or {})
         backend_metadata = result.get("backend_metadata")
         backend_metadata = dict(backend_metadata) if isinstance(backend_metadata, dict) else {}

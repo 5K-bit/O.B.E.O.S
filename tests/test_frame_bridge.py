@@ -295,6 +295,78 @@ def test_frame_reply_is_drawn_once_when_live_feed_beats_the_chat_response():
     assert transport.texts[-1] == "D.A.I.S.E\nA different answer"
 
 
+def _tone(seconds, level):
+    import math
+    import struct
+
+    return b"".join(struct.pack("<h", int(level * math.sin(i * 0.6))) for i in range(int(seconds * 8000)))
+
+
+def _fed(endpointer, pcm):
+    """Seconds of audio consumed before the endpointer says the operator finished (None = never)."""
+    for i in range(0, len(pcm), 240):
+        if endpointer.feed(pcm[i:i + 240]):
+            return (i + 240) / 16000
+    return None
+
+
+def test_recording_stops_soon_after_speech_ends_and_not_before_it_starts():
+    from blackfong_ecosystem.frame_bridge import SpeechEndpointer
+
+    question = _tone(1.5, 5) + _tone(1.0, 900) + _tone(0.5, 5) + _tone(1.0, 900) + _tone(4.0, 5)
+    stopped = _fed(SpeechEndpointer(), question)  # pauses mid-sentence; speech ends at 4.0 s
+    assert 4.9 <= stopped <= 5.2
+    assert _fed(SpeechEndpointer(), _tone(8.0, 5)) is None  # silence: wait for the time cap
+
+
+def test_greeting_is_dropped_but_questions_about_blackfong_survive():
+    from blackfong_ecosystem.frame_bridge import strip_greeting
+
+    assert strip_greeting("Hey Blackfong, how does a heat pump work?") == "how does a heat pump work?"
+    assert strip_greeting("Hey D.A.I.S.E. what time is it?") == "what time is it?"
+    assert strip_greeting("Daisy, tell me a joke.") == "tell me a joke."
+    for kept in ("Is Blackfong online?", "Blackfong is slow today.", "Hey Blackfong", "Hello, what day is it?"):
+        assert strip_greeting(kept) == kept
+
+
+def test_hub_client_reuses_one_connection_pool():
+    from blackfong_ecosystem.frame_bridge import HttpFrameHubClient
+
+    client = HttpFrameHubClient(hub_url="http://127.0.0.1:9")
+
+    async def _twice():
+        first, second = client._http(), client._http()
+        await client.aclose()
+        return first is second
+
+    assert asyncio.run(_twice()) and asyncio.run(_twice())  # and survives a new event loop
+
+
+def test_slow_hub_log_never_delays_the_lens_and_nothing_covers_an_active_turn():
+    class SlowLogHub(FakeHub):
+        async def post_frame_event(self, *args, **kwargs):
+            await asyncio.sleep(0.5)
+            return await super().post_frame_event(*args, **kwargs)
+
+    transport = FakeTransport()
+    service = FrameBridgeService(hub=SlowLogHub(), transport=transport)
+
+    async def _go():
+        service._outbox = asyncio.Queue()
+        worker = asyncio.create_task(service._outbox_loop())
+        start = asyncio.get_running_loop().time()
+        for i in range(4):
+            await service.send_display("Line", str(i))
+        elapsed = asyncio.get_running_loop().time() - start
+        service._turn_active = True
+        await service._handle_live_event({"event": "notification_created", "data": {"title": "Noise"}})
+        worker.cancel()
+        return elapsed
+
+    assert asyncio.run(_go()) < 0.3
+    assert transport.texts == ["Line\n0", "Line\n1", "Line\n2", "Line\n3"]
+
+
 def test_each_bridge_run_gets_its_own_daise_conversation():
     first = FrameBridgeService(hub=FakeHub(), transport=FakeTransport())
     pinned = FrameBridgeService(hub=FakeHub(), transport=FakeTransport(), session_id="frame-session-test")
@@ -316,7 +388,7 @@ def test_tap_to_talk_says_speak_now_only_after_the_mic_is_live():
     asyncio.run(service._run_tap_to_talk())
 
     order = transport.texts
-    assert order.index("Listening\nMic starting") < order.index("<mic on>") < order.index("Listening\nSpeak now")
+    assert order.index("<mic on>") < order.index("Listening\nSpeak now")
 
 
 def test_frame_bridge_skips_model_warm_up_unless_enabled(monkeypatch):
@@ -339,7 +411,8 @@ def test_frame_bridge_skips_model_warm_up_unless_enabled(monkeypatch):
             return False
 
         async def post(self, url, json):
-            loads.append((url.rsplit("/", 2)[-2:], json["model"], json["keep_alive"]))
+            loads.append((url.rsplit("/", 2)[-2:], json))
+            return httpx.Response(200, request=httpx.Request("POST", url))
 
     import httpx
 
@@ -347,7 +420,19 @@ def test_frame_bridge_skips_model_warm_up_unless_enabled(monkeypatch):
     asyncio.run(service._warm_up())
 
     assert loads[0] == "whisper"
-    assert loads[1][0] == ["api", "generate"] and loads[1][2] == "30m"
+    assert loads[1][0] == ["api", "chat"] and loads[1][1]["keep_alive"] == "30m"
+    # Same load settings as a real D.A.I.S.E turn, or Ollama reloads the model on the first question.
+    from blackfong_ecosystem.model_routing import backend_options_for_context
+
+    turn = backend_options_for_context({"analysis_mode": "fast"}, "jarvis")
+    primed = loads[1][1]
+    assert {k: primed["options"][k] for k in ("num_ctx", "num_gpu")} == {k: turn[k] for k in ("num_ctx", "num_gpu")}
+    # ...and the same opening instructions, so the model has already read them.
+    from blackfong_ecosystem.agents.jarvis_agent import JARVISAgent
+
+    agent = JARVISAgent.__new__(JARVISAgent)
+    messages, _ = agent._build_chat_messages("What time is it?", {"reply_char_budget": fb.FRAME_REPLY_CHAR_BUDGET})
+    assert primed["messages"][0] == messages[0]
 
 
 def test_frame_bridge_throttles_10hz_imu_stream_and_accepts_raw_compass_tuple():

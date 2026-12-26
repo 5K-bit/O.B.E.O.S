@@ -5,6 +5,7 @@ import base64
 import contextlib
 import json
 import logging
+import re
 import tempfile
 import time
 import wave
@@ -43,6 +44,73 @@ FRAME_WHISPER_PROMPT = (
 
 def _now() -> float:
     return time.time()
+
+
+_GREETING = re.compile(
+    r"^\s*(?:(?:hey|hi|hello|ok|okay)[,\s]+(?:black\s?fong|d\.?a\.?i\.?s\.?e\b\.?|daisy)[,.!\s]+"
+    r"|(?:black\s?fong|d\.?a\.?i\.?s\.?e\b\.?|daisy),\s*)(?=\S)",
+    re.IGNORECASE,
+)
+
+
+def strip_greeting(transcript: str) -> str:
+    """Drop a leading "Hey Blackfong,": the tap already got D.A.I.S.E's attention, and a small model
+    otherwise answers about "Blackfong" instead of the question."""
+    return _GREETING.sub("", transcript, count=1)
+
+
+class SpeechEndpointer:
+    """Decides when the operator has finished talking, so recording doesn't always run to the cap.
+
+    Loudness is judged against the quietest part of the same recording, so it needs no calibration
+    for the glasses' microphone. In steady loud noise it never fires and the time cap applies."""
+
+    WINDOW = 160  # 20 ms at 8 kHz
+
+    def __init__(self, *, silence_s: float = 1.0, min_speech_s: float = 0.2) -> None:
+        self._silence = int(silence_s / 0.02)
+        self._min_speech = int(min_speech_s / 0.02)
+        self._pending = b""
+        self._levels: list[float] = []
+
+    def feed(self, chunk: bytes) -> bool:
+        import numpy as np
+
+        self._pending += chunk
+        size = self.WINDOW * 2
+        usable = len(self._pending) - len(self._pending) % size
+        if usable:
+            samples = np.frombuffer(self._pending[:usable], dtype="<i2").astype(np.float32).reshape(-1, self.WINDOW)
+            self._pending = self._pending[usable:]
+            self._levels.extend(samples.std(axis=1).tolist())
+        return self.finished()
+
+    def _loud(self) -> list[int]:
+        if not self._levels:
+            return []
+        floor = sorted(self._levels)[len(self._levels) // 10]
+        threshold = max(3.0 * floor, 15.0)
+        return [i for i, level in enumerate(self._levels) if level > threshold]
+
+    def heard_speech(self) -> bool:
+        return len(self._loud()) >= self._min_speech
+
+    def finished(self) -> bool:
+        loud = self._loud()
+        return len(loud) >= self._min_speech and len(self._levels) - 1 - loud[-1] >= self._silence
+
+
+def _stated_operator_name() -> str:
+    """The name D.A.I.S.E's prompt will carry. Reads only the event log: the hub owns the search index."""
+    try:
+        from blackfong_ecosystem.conversation_memory import ConversationMemoryService
+        from blackfong_ecosystem.storage import EventStore, NullVectorStore
+
+        memory = ConversationMemoryService(event_store=EventStore(), vector_store=NullVectorStore())
+        return memory._latest_stated_operator_name()
+    except Exception:
+        logger.warning("frame_operator_name_unavailable", exc_info=True)
+        return ""
 
 
 def frame_lua_app_path() -> Path:
@@ -415,6 +483,7 @@ class BrilliantFrameTransport:
             # Only now is the mic live; prompting earlier cut off the first word ("What time" -> "Time").
             await on_started()
         deadline = asyncio.get_running_loop().time() + max(1.0, float(timeout_s))
+        endpointer = SpeechEndpointer()
         try:
             while asyncio.get_running_loop().time() < deadline:
                 try:
@@ -424,6 +493,8 @@ class BrilliantFrameTransport:
                 if chunk is None:
                     break
                 chunks.append(bytes(chunk))
+                if endpointer.feed(bytes(chunk)):
+                    break
         finally:
             with contextlib.suppress(Exception):
                 await self._send_message(FRAME_AUDIO_SUBS_MSG, sdk["TxCode"](value=0).pack())
@@ -473,28 +544,42 @@ class HttpFrameHubClient(FrameHubClient):
     token: str = ""
     timeout_s: float = 15.0
     chat_timeout_s: float = 180.0
+    _client: Any = field(default=None, init=False, repr=False)
+    _client_loop: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.hub_url = str(self.hub_url or "http://127.0.0.1:8080").rstrip("/")
+
+    def _http(self) -> Any:
+        """One client per event loop. Building one costs ~0.9 s on BLACKFONG (TLS setup) and blocks the
+        loop, Bluetooth included; doing that per message made every tap and reply crawl."""
+        import httpx
+
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client_loop is not loop:
+            self._client = httpx.AsyncClient(timeout=self.timeout_s)
+            self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None and self._client_loop is asyncio.get_running_loop():
+            await client.aclose()
 
     def _headers(self) -> Dict[str, str]:
         return {"X-Blackfong-Agent-Token": self.token} if self.token else {}
 
     async def _post(self, path: str, payload: Dict[str, Any], *, timeout_s: Optional[float] = None) -> Dict[str, Any]:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=timeout_s or self.timeout_s) as client:
-            response = await client.post(f"{self.hub_url}{path}", json=payload, headers=self._headers())
-            response.raise_for_status()
-            return response.json()
+        response = await self._http().post(
+            f"{self.hub_url}{path}", json=payload, headers=self._headers(), timeout=timeout_s or self.timeout_s
+        )
+        response.raise_for_status()
+        return response.json()
 
     async def _get(self, path: str) -> Dict[str, Any]:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-            response = await client.get(f"{self.hub_url}{path}", headers=self._headers())
-            response.raise_for_status()
-            return response.json()
+        response = await self._http().get(f"{self.hub_url}{path}", headers=self._headers())
+        response.raise_for_status()
+        return response.json()
 
     async def post_device_report(self, device_id: str, report: Dict[str, Any]) -> Dict[str, Any]:
         return await self._post(f"/api/devices/{device_id}/report", report)
@@ -546,25 +631,23 @@ class HttpFrameHubClient(FrameHubClient):
             return await super().status_card()
 
     async def iter_live_events(self) -> AsyncIterator[Dict[str, Any]]:
-        import httpx
-
-        async with httpx.AsyncClient(timeout=None) as client:
-            async with client.stream("GET", f"{self.hub_url}/api/live/stream", headers=self._headers()) as response:
-                response.raise_for_status()
-                event_type = "message"
-                data_lines: list[str] = []
-                async for line in response.aiter_lines():
-                    if line.startswith("event:"):
-                        event_type = line[6:].strip() or "message"
-                    elif line.startswith("data:"):
-                        data_lines.append(line[5:].strip())
-                    elif line == "":
-                        if data_lines:
-                            raw = "\n".join(data_lines)
-                            with contextlib.suppress(json.JSONDecodeError):
-                                yield {"event": event_type, "data": json.loads(raw)}
-                        event_type = "message"
-                        data_lines = []
+        url = f"{self.hub_url}/api/live/stream"
+        async with self._http().stream("GET", url, headers=self._headers(), timeout=None) as response:
+            response.raise_for_status()
+            event_type = "message"
+            data_lines: list[str] = []
+            async for line in response.aiter_lines():
+                if line.startswith("event:"):
+                    event_type = line[6:].strip() or "message"
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif line == "":
+                    if data_lines:
+                        raw = "\n".join(data_lines)
+                        with contextlib.suppress(json.JSONDecodeError):
+                            yield {"event": event_type, "data": json.loads(raw)}
+                    event_type = "message"
+                    data_lines = []
 
 
 @dataclass
@@ -593,6 +676,9 @@ class FrameBridgeService:
     _last_reply_text: str = ""
     _last_reply_at: float = float("-inf")
     warm_up_models: bool = False  # the real bridge (run_frame_agent) turns this on
+    _outbox: Optional[asyncio.Queue[Any]] = None  # hub log writes, sent in order in the background
+    _turn_active: bool = False
+    _primed_at: float = float("-inf")
 
     def __post_init__(self) -> None:
         if not self.session_id:
@@ -625,7 +711,9 @@ class FrameBridgeService:
             await self.disconnect()
             return
         self._running = True
+        self._outbox = asyncio.Queue(maxsize=500)
         tasks = [
+            asyncio.create_task(self._outbox_loop()),
             asyncio.create_task(self._tap_loop()),
             asyncio.create_task(self._imu_loop()),
             asyncio.create_task(self._heartbeat_loop()),
@@ -638,14 +726,40 @@ class FrameBridgeService:
             await asyncio.gather(*tasks)
         finally:
             self._running = False
+            self._outbox = None
             for task in tasks + ([warm_up] if warm_up else []):
                 task.cancel()
             await self.disconnect()
+            closer = getattr(self.hub, "aclose", None)
+            if callable(closer):
+                with contextlib.suppress(Exception):
+                    await closer()
+
+    async def _log_event(self, event_type: str, payload: Dict[str, Any], **kwargs: Any) -> None:
+        """Record to the hub without making the operator wait for it while the bridge is running."""
+        if self._outbox is None:
+            await self.hub.post_frame_event(event_type, payload, **kwargs)
+            return
+        try:
+            self._outbox.put_nowait((event_type, payload, kwargs))
+        except asyncio.QueueFull:
+            logger.warning("frame_event_log_backlogged; dropped %s", event_type)
+
+    async def _outbox_loop(self) -> None:
+        outbox = self._outbox
+        while outbox is not None:
+            event_type, payload, kwargs = await outbox.get()
+            try:
+                await self.hub.post_frame_event(event_type, payload, **kwargs)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("frame_event_log_failed: %s", event_type, exc_info=True)
 
     async def send_display(self, title: str, body: str = "", *, status: str = "sent") -> None:
         text = compact_frame_text(title, body)
         await self.transport.send_text(text)
-        await self.hub.post_frame_event(
+        await self._log_event(
             "frame_display_update",
             {
                 "schema_version": SCHEMA_VERSION,
@@ -664,7 +778,7 @@ class FrameBridgeService:
 
     async def handle_tap(self, tap_count: int) -> Dict[str, Any]:
         payload = build_frame_tap_payload(tap_count, device_id=self.device_id, session_id=self.session_id)
-        await self.hub.post_frame_event("frame_tap_event", payload, confidence=0.94, session_id=self.session_id)
+        await self._log_event("frame_tap_event", payload, confidence=0.94, session_id=self.session_id)
         intent = payload["intent"]
         if intent == "status_card" and self._last_reply_text and time.monotonic() - self._last_reply_at < self.reply_hold_s:
             # Keep a fresh D.A.I.S.E reply readable: a single tap (often a stray one from head movement)
@@ -673,10 +787,12 @@ class FrameBridgeService:
         elif intent == "status_card":
             status = await self.hub.status_card()
             await self.send_display(str(status.get("title") or "O.B.E.O.S"), str(status.get("body") or "Frame online"))
-        elif intent == "tap_to_talk":
-            await self._run_tap_to_talk()
         else:
-            await self._run_look_and_ask()
+            self._turn_active = True
+            try:
+                await (self._run_tap_to_talk() if intent == "tap_to_talk" else self._run_look_and_ask())
+            finally:
+                self._turn_active = False
         return payload
 
     async def handle_imu(self, imu_update: Any) -> Dict[str, Any]:
@@ -694,7 +810,7 @@ class FrameBridgeService:
         changed = action != self._last_gesture_action
         if changed or now - self._last_imu_event_at >= self.imu_event_interval_s:
             self._last_imu_event_at = now
-            await self.hub.post_frame_event("frame_imu_observation", payload, confidence=0.82, session_id=self.session_id)
+            await self._log_event("frame_imu_observation", payload, confidence=0.82, session_id=self.session_id)
         if gesture and (changed or now - self._last_gesture_at >= self.gesture_repeat_s):
             self._last_gesture_at = now
             await self.hub.post_gesture(gesture)
@@ -707,7 +823,11 @@ class FrameBridgeService:
             while True:
                 tap_count = await queue.get()
                 try:
-                    await self.handle_tap(int(tap_count or 1))
+                    payload = await self.handle_tap(int(tap_count or 1))
+                    if payload["intent"] != "status_card":
+                        # Taps made while D.A.I.S.E was busy are stale; replaying them hid the reply.
+                        while not queue.empty():
+                            queue.get_nowait()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -776,6 +896,8 @@ class FrameBridgeService:
     async def _handle_live_event(self, event: Dict[str, Any]) -> None:
         event_type = str(event.get("event") or "")
         data = event.get("data") or {}
+        if self._turn_active:
+            return  # never cover "Speak now" or a pending answer; the turn draws its own reply
         if event_type == "notification_created":
             await self.send_display(str(data.get("title") or "Notification"), str(data.get("message") or data.get("body") or ""))
         elif event_type == "cognition_fault":
@@ -804,17 +926,43 @@ class FrameBridgeService:
             await asyncio.to_thread(_load_whisper_model)
         except Exception:
             logger.warning("frame_whisper_warmup_failed", exc_info=True)
+        await self._prime_model()
+
+    async def _prime_model(self) -> None:
+        """Load the lens model and have it read D.A.I.S.E's standing instructions ahead of a question."""
+        self._primed_at = time.monotonic()
         try:
             from blackfong_ecosystem.config import chat_settings
+            from blackfong_ecosystem.daise_identity import chat_system_prompt
 
             model = str(getattr(chat_settings, "display_model", "") or chat_settings.daise_model).strip()
             base = str(getattr(chat_settings, "ollama_url", "") or "http://127.0.0.1:11434").rstrip("/")
             if model:
                 import httpx
 
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    # A prompt-less generate loads the model and keeps it resident.
-                    await client.post(f"{base}/api/generate", json={"model": model, "keep_alive": "30m"})
+                operator_name = await asyncio.to_thread(_stated_operator_name)
+                # The options must match D.A.I.S.E turns: Ollama reloads a model when num_ctx/num_gpu
+                # differ. The system message must match too: its prefix is what gets reused.
+                body = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": chat_system_prompt(
+                            FRAME_REPLY_CHAR_BUDGET, operator_name=operator_name
+                        )},
+                        {"role": "user", "content": "hi"},
+                    ],
+                    "stream": False,
+                    "keep_alive": "30m",
+                    "options": {
+                        "num_ctx": chat_settings.daise_num_ctx,
+                        "num_gpu": chat_settings.daise_num_gpu,
+                        "num_predict": 1,
+                    },
+                }
+                client = await asyncio.to_thread(httpx.AsyncClient, timeout=90.0)
+                async with client:
+                    response = await client.post(f"{base}/api/chat", json=body)
+                    response.raise_for_status()
         except Exception:
             logger.warning("frame_model_warmup_failed", exc_info=True)
 
@@ -825,7 +973,9 @@ class FrameBridgeService:
             mode="tap_to_talk",
             consent={"approved": True, "level": 1, "reason": "operator_double_tap"},
         )
-        await self.send_display("Listening", "Mic starting")
+        if self.warm_up_models and time.monotonic() - self._primed_at > 1200:
+            # Ollama unloads idle models after 30 min: reload while the operator is speaking.
+            self._prime_task = asyncio.create_task(self._prime_model())
 
         async def _mic_live() -> None:
             await self.send_display("Listening", "Speak now")
@@ -837,7 +987,8 @@ class FrameBridgeService:
             mode="tap_to_talk",
             consent={"approved": True, "level": 1, "reason": "tap_to_talk_complete"},
         )
-        await self.hub.post_frame_event(
+        transcribing = asyncio.create_task(self._transcribe_audio(audio))
+        await self._log_event(
             "audio_sensor_observation",
             self._media_payload("audio", audio, media_type="audio/pcm;rate=8000", artifact_name="frame_audio.pcm"),
             confidence=0.84 if audio else 0.35,
@@ -845,13 +996,13 @@ class FrameBridgeService:
             tags=["frame", "audio", "tap_to_talk"],
         )
         await self.send_display("Transcribing", "One moment")
-        transcript = await self._transcribe_audio(audio)
+        transcript = await transcribing
         if not transcript:
             await self.send_display("D.A.I.S.E", "I did not catch that.")
             return
         await self.send_display("Thinking", f"You: {transcript}")
         response = await self.hub.post_chat(
-            transcript,
+            strip_greeting(transcript),
             # Already transcribed: "text" goes straight to D.A.I.S.E. "voice" re-entered the whole
             # orchestrator through the voice agent (two pipeline passes + PC-side TTS), measured at
             # 25 s warm / 49 s cold versus ~12-16 s / ~20 s on BLACKFONG's CPU-only Ollama.
@@ -866,6 +1017,7 @@ class FrameBridgeService:
                 "reply_char_budget": FRAME_REPLY_CHAR_BUDGET,
             },
         )
+        self._primed_at = time.monotonic()  # the turn itself kept the model loaded
         result = response.get("result") or response
         await self.show_reply(str(result.get("response") or result.get("message") or "Done"))
 
@@ -886,7 +1038,7 @@ class FrameBridgeService:
         )
         payload = self._media_payload("vision", photo, media_type="image/jpeg", artifact_name="frame_photo.jpg")
         payload["vision_confidence"] = 0.78 if photo else 0.25
-        await self.hub.post_frame_event(
+        await self._log_event(
             "vision_sensor_observation",
             payload,
             confidence=payload["vision_confidence"],

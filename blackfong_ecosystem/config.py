@@ -28,8 +28,8 @@ class Paths:
     knowledge_bundle_root: Path
 
     @staticmethod
-    def from_root(root: Path) -> "Paths":
-        data_root = root / "data"
+    def from_root(root: Path, data_root: Path | None = None) -> "Paths":
+        data_root = data_root or root / "data"
         artifacts_root = data_root / "artifacts"
         capsules_root = artifacts_root / "capsules"
         events_db = data_root / "events.db"
@@ -152,7 +152,8 @@ class ChatSettings:
     """Runtime settings for the local chat and memory stack."""
 
     backend: str = "ollama"
-    ollama_url: str = "http://localhost:11434"
+    # Not "localhost": Windows tries IPv6 first, which costs 2 s on every request.
+    ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.2:3b"
     # D.A.I.S.E. used to speak through gemma4-heretic:latest via the dedicated
     # llama.cpp server below. That model is a community abliterated fine-tune;
@@ -176,7 +177,7 @@ class ChatSettings:
     daise_num_gpu: int = 0
     # Small-display turns (requests carrying reply_char_budget, e.g. Brilliant Frame) are short by
     # construction, so they use a smaller model first, with daise_model as fallback. Empty disables.
-    display_model: str = "llama3.2:1b"
+    display_model: str = "llama3.2:3b"
     # Earth's scene explanation has its own profile: a large evidence prompt on
     # whatever CPU the operator has, so it favours a small fast model over depth.
     earth_explanation_model: str = "gemma3:1b-it-qat"
@@ -368,12 +369,12 @@ class ChatSettings:
             daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "2048")),
             daise_num_ctx=int(os.getenv("BLACKFONG_DAISE_NUM_CTX", "8192")),
             daise_num_gpu=int(os.getenv("BLACKFONG_DAISE_NUM_GPU", "0")),
-            display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:1b").strip(),
+            display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:3b").strip(),
             earth_explanation_model=os.getenv("BLACKFONG_EARTH_EXPLANATION_MODEL", "gemma3:1b-it-qat"),
             earth_explanation_timeout=float(os.getenv("BLACKFONG_EARTH_EXPLANATION_TIMEOUT", "120")),
             earth_explanation_num_predict=int(os.getenv("BLACKFONG_EARTH_EXPLANATION_NUM_PREDICT", "300")),
             earth_evidence_chars=int(os.getenv("BLACKFONG_EARTH_EVIDENCE_CHARS", "6000")),
-            ollama_url=os.getenv("BLACKFONG_OLLAMA_URL", "http://localhost:11434"),
+            ollama_url=os.getenv("BLACKFONG_OLLAMA_URL", "http://127.0.0.1:11434"),
             ollama_model=default_model,
             ollama_timeout=default_timeout,
             ollama_keep_alive=default_keep_alive,
@@ -596,7 +597,12 @@ class GPSSettings:
         )
 
 
-paths = Paths.from_root(Path(__file__).resolve().parents[1])
+# The override lets tests and probes run without touching the operator's real history.
+_data_root_override = os.getenv("BLACKFONG_DATA_ROOT")
+paths = Paths.from_root(
+    Path(__file__).resolve().parents[1],
+    data_root=Path(_data_root_override) if _data_root_override else None,
+)
 identity = SystemIdentity()
 chat_settings = ChatSettings.from_env()
 llamacpp_settings = LlamaCppSettings.from_env(paths.root)

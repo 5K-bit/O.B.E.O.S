@@ -18,6 +18,8 @@ from ..file_scope_service import FileScopeService
 from ..file_workflow import FileWorkflowService
 from ..identity_semantics import identity_registry
 from ..memory_chamber import MemoryChamberService
+from ..memory_learning import describe
+from ..memory_retrieval import subject_words
 from ..model_routing import (
     allows_multi_agent,
     detect_intent,
@@ -28,6 +30,7 @@ from ..model_routing import (
 )
 from ..gps_service import GPSService
 from ..policy_engine import PolicyEngine
+from ..project_docs import project_docs
 from ..retrieval_profiles import normalize_retrieval_profile, retrieval_profile_settings
 from ..runtime_ownership import get_shared_memory_chamber
 from ..storage import ChromaVectorStore, EventStore, NullVectorStore, VectorStore
@@ -39,6 +42,47 @@ TraceCallback = Callable[[Dict[str, Any]], None]
 
 
 from .report_orchestration import AgentReport, ReportOrchestration
+
+_QUESTION_OR_CHATTER = re.compile(
+    r"^(?:what|why|how|when|where|who|which|are|is|am|can|could|do|does|did|will|would|should|have|has"
+    r"|i|you|hello|hi|hey|time)\b|\?",
+    re.IGNORECASE,
+)
+
+
+def _names_work(topic: str) -> bool:
+    """Whether a stored topic names work, not a question that was captured as if it did."""
+    return not _QUESTION_OR_CHATTER.search(topic.strip())
+
+
+_ADDRESS = r"^(?:(?:hey|ok|okay|please|daise|d\.a\.i\.s\.e\.?)[,\s]+)*"
+_REMEMBER = re.compile(
+    _ADDRESS + r"remember(?: that| this)?[:,]?\s+(?!when\b|me\b|to\b|the time\b)(?P<what>(?:\S+\s+){2,}[^?]+)$", re.IGNORECASE
+)
+_FORGET = re.compile(
+    _ADDRESS + r"forget(?: that| about| what i (?:said|told you) about)*\s+(?P<what>[^?]{3,})$", re.IGNORECASE
+)
+_ABOUT_ME = re.compile(
+    _ADDRESS + r"what (?:do|have) you (?:know|remember|learned?)(?: so far)? about me\b", re.IGNORECASE
+)
+_ASKS_WHY = re.compile(r"^(?:but |and |ok |okay )?(?:why|how come)(?: (?:that|this|it|is|one|first|so|thing|the)){0,4}$")
+_THINK_FOR_YOURSELF = (
+    "Nothing is recorded about this, so think it through yourself: suggest one concrete step for O.B.E.O.S., "
+    "say why, and say it is your own idea."
+)
+
+
+def _next_step_from_board() -> str:
+    """The operator's own priorities, read from the status board as it stands now."""
+    items = project_docs.open_work(limit=3)
+    if not items:
+        return ""
+    first, later = items[0], [item.split(". ", 1)[0].rstrip(".")[:70] for item in items[1:]]
+    text = f"Top of the project board: {first[:200]}"
+    if later:
+        text += f" After that: {'; '.join(later)}."
+    return f"{text} Recommend the first and say why."
+
 
 @dataclass
 class DAISE(ReportOrchestration):
@@ -2093,6 +2137,24 @@ class DAISE(ReportOrchestration):
                 operator_profile = {}
         work_update_topics = self._extract_grounded_work_update_topics(user_input)
 
+        next_step_reason = self._next_step_reason(normalized_compact, session_id=session_id)
+        if next_step_reason:
+            return {
+                "kind": "next_step_reason",
+                "source": "obeos_project_board",
+                "response": next_step_reason,
+                "observation": {"preferred_name": operator_profile.get("preferred_name")},
+            }
+
+        memory_command = self._memory_command(user_input, session_id=session_id)
+        if memory_command:
+            return {
+                "kind": "memory_command",
+                "source": "obeos_learned_memory",
+                "response": memory_command,
+                "observation": {"preferred_name": operator_profile.get("preferred_name")},
+            }
+
         if self._matches_greeting_truth(normalized_compact):
             greeting = self._build_grounded_greeting(
                 normalized_compact=normalized_compact,
@@ -2974,6 +3036,51 @@ class DAISE(ReportOrchestration):
             response += " That is how I can carry forward your preferences and recent work."
         return response
 
+    def _memory_command(self, user_input: str, *, session_id: Optional[str]) -> str:
+        """Carry out "remember that ...", "forget ..." and "what do you know about me", and say what was done."""
+        text = " ".join(str(user_input or "").split())
+        learned = self.conversation_memory.learned
+        remember = _REMEMBER.match(text)
+        if remember:
+            quote = remember.group("what").strip()
+            learned.remember(quote, session_id=session_id or "")
+            return f'Done just now, so confirm it to the operator: you saved "{quote}" to long-term memory.'
+        forget = _FORGET.match(text)
+        if forget:
+            if not subject_words(forget.group("what")):
+                return ""
+            quotes = learned.forget(forget.group("what"))
+            if not quotes:
+                return "Tell the operator: nothing about that was in long-term memory, and you will not learn it."
+            return (
+                "Done just now, so confirm it to the operator: you deleted "
+                + "; ".join(f'"{quote}"' for quote in quotes) + " from long-term memory."
+            )
+        if _ABOUT_ME.match(text):
+            memories = learned.all()
+            if memories:
+                shown = "; ".join(describe(memory) for memory in memories[:6])
+                more = f" There are {len(memories) - 6} more." if len(memories) > 6 else ""
+                return f"What the operator has told you, newest first: {shown}.{more}"
+        return ""
+
+    def _next_step_reason(self, normalized_compact: str, *, session_id: Optional[str]) -> str:
+        """The board's reason, when "why that one" follows a next-step answer. Without it a small model invents one."""
+        if not session_id or not _ASKS_WHY.match(normalized_compact):
+            return ""
+        asked = [
+            self._compact_truth_text(str(message.get("text") or "").lower())
+            for message in self.conversation_memory.get_session_messages(session_id, limit=6)
+            if message.get("role") == "user"
+        ]
+        previous = next((text for text in reversed(asked) if text != normalized_compact), "")
+        if not (self._matches_improvement_guidance_truth(previous) or self._matches_project_reflection_truth(previous)):
+            return ""
+        items = project_docs.open_work(limit=1)
+        if not items:
+            return ""
+        return f"The board's top item and its recorded reason: {items[0][:200]} Give only this reason."
+
     def _build_grounded_improvement_guidance(
         self,
         *,
@@ -3000,6 +3107,9 @@ class DAISE(ReportOrchestration):
             marker in normalized_compact
             for marker in ("response time", "responses faster", "reply faster", "latency", "reply time")
         )
+        board = "" if asks_latency else _next_step_from_board()
+        if board:
+            return board
         if asks_latency or "response latency" in lowered_topics:
             recommendations.append(
                 "keep standard chat on the smallest useful prompt by favoring grounded answers for recap, identity, and status turns before they ever hit Ollama"
@@ -3028,11 +3138,14 @@ class DAISE(ReportOrchestration):
                 "treat TinyProgrammer startup and reliability as first-class observability work so failures surface as grounded status instead of vague chat behavior"
             )
         if not recommendations:
-            recommendations.append(
-                "keep moving more operator questions onto grounded local truth, memory, and retrieval before asking the live model to improvise"
-            )
-            recommendations.append(
-                "use the active work in shared memory as the default source of next-step guidance so O.B.E.O.S. recommendations stay tied to the real project state"
+            # Only what memory holds. Advice with no project behind it reads as fact to the model.
+            address = f"{preferred_name}, " if preferred_name else ""
+            named_work = [topic for topic in active_work if _names_work(topic)][:3]
+            if not named_work:
+                return _THINK_FOR_YOURSELF
+            return (
+                f"{address}open O.B.E.O.S. work recorded in memory, most relevant first: "
+                f"{'; '.join(named_work)}. Nothing is recorded about its priority or progress."
             )
 
         recommendations = recommendations[:3]
@@ -3056,7 +3169,13 @@ class DAISE(ReportOrchestration):
             if str(item).strip()
         ]
         active_work = list(dict.fromkeys(active_work))
+        asks_next_step = any(marker in normalized_compact for marker in ("should we do next", "should go next", "next in obeos"))
+        board = _next_step_from_board() if asks_next_step else ""
+        if board:
+            return board
         if not active_work:
+            if asks_next_step:
+                return _THINK_FOR_YOURSELF
             active_work = ["shared memory grounding", "response latency", "operator surface cohesion"]
 
         opening = "From the grounded O.B.E.O.S. picture I have right now"
@@ -3317,7 +3436,10 @@ class DAISE(ReportOrchestration):
         if not normalized_compact or len(normalized_compact.split()) > 18:
             return False
         tokens = set(re.findall(r"[a-z0-9']+", normalized_compact))
-        name_shape = bool(tokens.intersection({"name", "called", "call"})) and bool(
+        names_something_else = re.search(
+            r"\byou (?:name|call) (?:a|an|the|my|our|this|that|these|those|it|him|her|them)\b", normalized_compact
+        )
+        name_shape = not names_something_else and bool(tokens.intersection({"name", "called", "call"})) and bool(
             tokens.intersection({"your", "you", "daise"})
         )
         identity_shape = bool(tokens.intersection({"who", "what"})) and bool(

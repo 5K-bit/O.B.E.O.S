@@ -1,8 +1,19 @@
 # Pytest root conftest: ensure package is importable when running from repo root.
+import atexit
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# Services build default stores from this path. Without it, tests write their made-up operators and
+# projects into the real event log and search index, where D.A.I.S.E. recalls them as fact. It has to
+# be set before anything imports blackfong_ecosystem.config.
+_test_data_root = tempfile.mkdtemp(prefix="obeos-test-data-")
+os.environ["BLACKFONG_DATA_ROOT"] = _test_data_root
+atexit.register(shutil.rmtree, _test_data_root, ignore_errors=True)
 
 root = Path(__file__).resolve().parent
 if str(root) not in sys.path:
@@ -19,6 +30,47 @@ for project_root in (
     candidate = root / project_root
     if candidate.exists() and str(candidate) not in sys.path:
         sys.path.append(str(candidate))
+
+
+# PySide6 inspects modules as they import, which breaks Textual's lazy widgets if it loads before the TUI.
+try:
+    import blackfong_ecosystem.ui.blackcomputer_tui  # noqa: F401
+except ImportError:
+    pass
+
+
+@pytest.fixture(autouse=True)
+def _no_live_project_docs(monkeypatch, tmp_path_factory):
+    """Keep replies under test independent of what the status board says today."""
+    from blackfong_ecosystem.project_docs import project_docs
+
+    monkeypatch.setattr(project_docs, "root", tmp_path_factory.getbasetemp() / "no-project-docs")
+
+
+@pytest.fixture(autouse=True)
+def _no_background_learning(monkeypatch):
+    """Keep a slow test's finished turn from calling the real model two minutes later."""
+    from blackfong_ecosystem.memory_learning import MemoryLearner
+
+    monkeypatch.setattr(MemoryLearner, "enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_desktop(monkeypatch):
+    """Report a launch without opening a desktop shell that would outlive the test run."""
+    from types import SimpleNamespace
+
+    from blackfong_ecosystem import obeos_linux
+
+    real_popen = obeos_linux.subprocess.Popen
+
+    def popen(command, *args, **kwargs):
+        if any(str(part).endswith("desktop_shell.py") for part in command):
+            return SimpleNamespace(pid=0)
+        return real_popen(command, *args, **kwargs)
+
+    stand_in = SimpleNamespace(**{**vars(obeos_linux.subprocess), "Popen": popen})
+    monkeypatch.setattr(obeos_linux, "subprocess", stand_in)
 
 
 def pytest_collection_modifyitems(config, items):

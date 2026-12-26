@@ -57,6 +57,15 @@ Install or remove the task with `-Install` or `-Uninstall` (`-Install` keeps any
 
 One-off commands: `blackfong frame send-text "hello"`, `blackfong frame capture`, `blackfong frame status`.
 
+## Restarting the hub
+
+End the hub's process. Its supervisor (the `Local Services - LegionHUD` task) starts a new one about 10 seconds
+later, and the glasses bridge reconnects by itself. In PowerShell:
+
+```powershell
+Stop-Process -Id (Get-NetTCPConnection -LocalPort 8088 -State Listen).OwningProcess
+```
+
 ## Reaching it from your devices (Tailscale only)
 
 - **iPhone 12 (main)** and **iPhone XS Max (research)**: open `https://blackfong.tail12c001.ts.net:8443`
@@ -82,16 +91,36 @@ A longer question ("explain how a heat pump works") went from 40.8 s to about 26
 Nearly all of the remaining time is the model call itself.
 
 **Display model.** Requests that carry `reply_char_budget` use `chat_settings.display_model` first
-(`BLACKFONG_DISPLAY_MODEL`, default `llama3.2:1b`), with `daise_model` as fallback. Set it to an empty string
-to turn this off. Only Frame sends that budget, so the HUD, Telegram and other channels keep `llama3.2:3b`.
-Benchmark, 2026-12-18, warm turns with the lens budget:
+(`BLACKFONG_DISPLAY_MODEL`, default `llama3.2:3b`), with `daise_model` as fallback. Set it to an empty string
+to turn this off. The default was `llama3.2:1b` until 2026-12-25; it is no faster once the prompt is cached,
+and it gets facts wrong (capital of Australia: "Canine").
 
-| Question | llama3.2:3b | llama3.2:1b | gemma3:1b-it-qat |
+**Rehearsal, 2026-12-25.** Recorded speech through the real bridge, an isolated hub and the real models, with
+only Bluetooth simulated. Times run from the end of speech to the reply reaching the lens:
+
+| Setup | Median | Worst | Answers |
 |---|---|---|---|
-| What time is it? | 8.1 s | 9.2 s | 11.8 s |
-| Explain how a heat pump works | 20.5 s | 10.8 s | 14.9 s (empty reply) |
-| Quick dinner idea with eggs | 16.6 s | 12.0 s | 15.6 s (invented source link) |
-| Average | 15.1 s | **10.7 s** | 14.1 s |
+| Live turn before these changes | 53 s (one turn) | | correct |
+| New bridge, 1b | 12-13 s | 14.5 s | 3 of 8 wrong or useless |
+| New bridge + cache-friendly prompts, 3b | 12.5 s | 16.3 s | 8 of 8 good |
+| Same, lens notes trimmed | 9.0 s | 12.5 s | 7 of 8 good ("Hey Blackfong" confused it; fixed) |
+| Same, eight unseen questions | 7.6 s | 12.5 s | 7 of 8 good |
+| Final combination with 32674c7, all 16 | 8.5 s | 12.4 s | 13 of 16 good |
+
+Answers vary between runs: 3b said a quart is 2 cups once, and its steps for resetting a breaker were wrong.
+Lowering the temperature to 0.2 made no clear difference. Don't rely on it for safety or how-to steps.
+
+These times need Pass 2's cache-friendly prompts, which are in the same release as these bridge changes.
+
+What changed in the bridge: one reused hub connection (building one cost ~0.9 s per message and stalled
+Bluetooth), hub logging in the background, recording that stops 1 s after speech ends, no notifications or
+replayed taps during a turn, and a dropped leading "Hey Blackfong". The glasses app now retries audio packets
+when the radio is busy; before, a radio that was busy 20% of the time lost 21% of the speech in simulation.
+
+**Not proven without the glasses:** real Bluetooth audio, the operator's own voice, and the lens itself.
+
+**Known gap:** triple tap ("look") sends no image to any model, only details about the photo, so its answer
+is not based on what the camera saw.
 
 ## Gotchas
 

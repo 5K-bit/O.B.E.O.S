@@ -3833,11 +3833,14 @@ def test_jarvis_includes_followup_continuity_guidance_in_live_prompt(tmp_path: P
     assert result["model"] == "llama3.2:3b"
     prompt_messages = list(captured.get("messages") or [])
     combined = "\n".join(str(item.get("content") or "") for item in prompt_messages)
-    assert "Broad conversational grounding for this turn" in combined
-    assert "Follow-up continuity for this turn" in combined
-    assert "Last stable assistant context" in combined
-    assert "avoid restarting from a generic high-level summary" in combined
-    assert "start by resolving what 'same' or 'there' refers to" in combined
+    # The real exchange carries the thread. A templated recap of it is only used without history.
+    assert {
+        "role": "assistant",
+        "content": "I mean the system still needs the memory, latency, and surface behavior to feel like one coherent thing.",
+    } in [{"role": item["role"], "content": item["content"]} for item in prompt_messages]
+    assert prompt_messages[-1]["content"] == "what do you mean by that?"
+    assert "Last stable assistant context" not in combined
+    assert "Broad conversational grounding for this turn" not in combined
 
 
 def test_jarvis_includes_specialist_continuity_guidance_in_live_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3961,7 +3964,8 @@ def test_jarvis_compacts_grounded_stance_and_keeps_active_work_fact() -> None:
     )
 
     combined = "\n".join(str(item.get("content") or "") for item in messages)
-    assert "Preferred operator name: Mira." in combined
+    assert "The operator, the person you are talking to, is Mira." in messages[0]["content"]
+    assert combined.count("Mira") == 1
     assert "Operator role: system owner." in combined
     assert combined.count("Current shared focus: response latency and grounded continuity.") == 1
     assert "Address the operator naturally as Mira" not in combined

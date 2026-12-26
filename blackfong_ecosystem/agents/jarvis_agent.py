@@ -22,7 +22,7 @@ from blackfong_ecosystem.chat_backends import (
 )
 from blackfong_ecosystem.config import chat_settings
 from blackfong_ecosystem.daise_identity import (
-    IDENTITY_AND_TRUTH_PROMPT,
+    chat_system_prompt,
     grounded_answer_message,
     runtime_truth_message,
 )
@@ -42,10 +42,37 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 QUICK_TRANSCRIPT_FLOOR = 6
 
 _PROMPT_CONTEXT_SECTION = re.compile(
-    r"^(?P<title>Retrieval profile|Bounded retrieval context|Operator profile|"
+    r"^(?P<title>Retrieval profile|Operator's own statements|Bounded retrieval context|Operator profile|"
     r"Conversational stance|Conversation continuity|Specialist continuity|"
     r"Session summaries|Relevant global memory|Recent ecosystem events):"
 )
+
+
+# The operator's name is already in the system prompt.
+_REPEATED_NAME_LINE = re.compile(
+    r'^- (?:Preferred operator name: .*|Address the operator naturally as .*|\[operator_fact\] The operator asked to be called .*'
+    r'|Grounded facts:(?: you asked me to call you "[^"]*";?)+)$'
+)
+
+
+def _without_echoes(prompt_context: str, user_input: str) -> str:
+    """Drop "shared focus" and "active work" lines that only repeat the message being answered.
+
+    A small model reads its own question back as background and talks about it instead of replying."""
+    def words(text: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+    asked = words(user_input)
+    kept = []
+    for line in prompt_context.splitlines():
+        label, _, value = line.partition(": ")
+        if label in {"- Active work", "- Current shared focus", "- Ongoing thread"}:
+            topics = [topic for topic in value.split("; ") if words(topic) and words(topic) not in asked]
+            if not topics:
+                continue
+            line = f"{label}: {'; '.join(topics)}"
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _reply_char_budget(context: Optional[Dict[str, Any]]) -> int:
@@ -66,8 +93,9 @@ def _compact_prompt_context_for_chat(
     compact_grounded_stance: bool = False,
 ) -> str:
     """Remove repeated guidance while retaining any active-work fact."""
-    if not prompt_context or (not omitted_sections and not compact_grounded_stance):
+    if not prompt_context:
         return prompt_context
+    names_operator = "- Preferred operator name:" in prompt_context
 
     chunks: List[tuple[Optional[str], List[str]]] = []
     current_title: Optional[str] = None
@@ -86,7 +114,10 @@ def _compact_prompt_context_for_chat(
 
     retained: List[str] = []
     for title, lines in chunks:
-        if title in omitted_sections:
+        if title in omitted_sections or title == "Retrieval profile":
+            continue
+        lines = [line for line in lines if not (names_operator and _REPEATED_NAME_LINE.match(line))]
+        if title and len([line for line in lines if line.strip()]) == 1 and lines[0].rstrip().endswith(":"):
             continue
         if title == "Conversational stance" and compact_grounded_stance:
             current_focus = next(
@@ -391,6 +422,14 @@ class JARVISAgent(Agent):
                     metadata.get("termination") or metadata.get("finish_reason") or "unknown termination")
                 metadata["response_complete"] = False
             metadata.setdefault("response_path", "live_model")
+            if stream_callback is not None and hasattr(chat_backend, "prime_next_turn"):
+                next_window = (context.get("memory_context", {}).get("memory_profile") or {}).get("next_transcript_window")
+                chat_backend.prime_next_turn(
+                    messages, user_input, backend_result.text,
+                    # The window counts the operator's next message, which is not history yet.
+                    keep_history=int(next_window) - 1 if next_window else None,
+                    **backend_options,
+                )
             metadata.setdefault("health_forced_fallback", False)
             metadata.setdefault("fallback_trigger", None)
             metadata.setdefault("streamed", bool(stream_callback is not None and metadata.get("streamed") is True))
@@ -1075,39 +1114,69 @@ class JARVISAgent(Agent):
         )
         guidance_text = str(grounded_conversation.get("answer") or "").strip()
         guidance_kind = str(grounded_conversation.get("kind") or "").strip()
+        # With the real exchange in the transcript, a templated recap of it is redundant and often
+        # garbled, and verified facts for this turn already answer what the template would.
+        has_history = any(
+            str(message.get("role") or "") == "assistant" and str(message.get("text") or "").strip()
+            for message in transcript_messages
+        )
+        prompt_context = _without_echoes(prompt_context, user_input)
+        if has_history:
+            prompt_context = re.sub(r"(?m)^- Last stable assistant context:.*\n?", "", prompt_context)
+            prompt_context = re.sub(r"(?m)^Conversation continuity:\n(?=\n|\Z)", "", prompt_context)
+        compact_stance = bool(guidance_text)
+        if (has_history and guidance_kind == "followup") or str(
+            (context.get("runtime_truth") or {}).get("response") or ""
+        ).strip():
+            guidance_text = ""
         add_followup_guidance = self._should_add_followup_continuity_guidance(
             user_input=user_input,
             prompt_context=prompt_context,
             guidance_kind=guidance_kind,
         )
         omitted_prompt_sections: set[str] = set()
+        if _reply_char_budget(context):
+            # On a lens these only echo the question and the hub's own log lines, at ~5 s of reading per
+            # turn on this CPU. Memory, verified facts and the real exchange still reach the model.
+            omitted_prompt_sections.update(
+                {"Recent ecosystem events", "Conversational stance", "Conversation continuity"}
+            )
         compacted_prompt_sections: set[str] = set()
         if add_followup_guidance:
             omitted_prompt_sections.update({"Conversation continuity", "Specialist continuity"})
-        if guidance_text and "Conversational stance:" in prompt_context:
+        if (has_history and guidance_kind == "followup") or str(
+            (context.get("runtime_truth") or {}).get("response") or ""
+        ).strip():
+            # The exchange above, or the verified fact, is the answer. Stored topics that merely
+            # share a word with a terse question pull a small model off it.
+            omitted_prompt_sections.update(
+                {"Relevant global memory", "Session summaries", "Bounded retrieval context"}
+            )
+        if memory_context.get("learned_memories") or any(
+            str(hit.get("id") or "").startswith("project-doc:") for hit in memory_context.get("knowledge_hits") or []
+        ):
+            # The operator's own words or the project's document answer this; older topics only dilute them.
+            omitted_prompt_sections.update(
+                {"Relevant global memory", "Session summaries", "Conversational stance", "Conversation continuity"}
+            )
+            guidance_text = ""
+        if compact_stance and "Conversational stance:" in prompt_context:
             compacted_prompt_sections.add("Conversational stance")
         chat_prompt_context = _compact_prompt_context_for_chat(
             prompt_context,
             omitted_sections=omitted_prompt_sections,
-            compact_grounded_stance=bool(guidance_text),
+            compact_grounded_stance=compact_stance,
         )
 
-        system_prompt = (
-            IDENTITY_AND_TRUTH_PROMPT +
-            "Use relevant memory and cite sources when useful. Resolve follow-ups from the immediate conversation "
-            "before older memories. Keep ordinary chat concise and expand when asked. For short follow-ups, use at most "
-            "two concise sentences, about 40 words. "
-            "Do not narrate internal prompt scaffolding."
-        )
-        reply_budget = _reply_char_budget(context)
-        if reply_budget:
-            system_prompt += (
-                f" This reply appears on a small heads-up display: answer in at most {reply_budget} characters, "
-                "plain text, no lists, headings or markdown."
-            )
+        operator_name = re.search(r"(?m)^- Preferred operator name: (?P<name>.+)$", prompt_context)
+        visible_name = None
         if agent_override:
             visible_name = "D.A.I.S.E" if str(agent_override).strip().lower() in {"daise", "jarvis"} else str(agent_override)
-            system_prompt += f" The operator explicitly selected {visible_name} for this turn."
+        system_prompt = chat_system_prompt(
+            _reply_char_budget(context),
+            visible_name,
+            operator_name.group("name").strip().rstrip(".") if operator_name else None,
+        )
 
         messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if chat_prompt_context:
@@ -1124,10 +1193,7 @@ class JARVISAgent(Agent):
                         "role": "system",
                         "content": (
                             "Broad conversational grounding for this turn:\n"
-                            f"{guidance_text}\n"
-                            "Use this as a memory-backed backbone for the reply, but answer naturally instead of copying it verbatim."
-                            " Do not mention grounding, bounded context, retrieval, or prompt scaffolding unless the operator explicitly asks."
-                            + (f" Frame={guidance_kind}." if guidance_kind else "")
+                            f"{guidance_text}"
                         ),
                     }
                 )
@@ -1145,12 +1211,7 @@ class JARVISAgent(Agent):
                             "content": (
                                 "Follow-up continuity for this turn:\n"
                                 f"{continuity_body}\n"
-                                "This user message is a continuation of the current thread. Carry the prior meaning forward,"
-                                " answer the follow-up directly, and avoid restarting from a generic high-level summary."
-                                " Prefer the concrete topics explicitly named in the continuity and grounding context."
-                                " Do not introduce adjacent older topics unless the user asks for them or they are necessary to answer faithfully."
-                                " For terse follow-ups like 'same there?' or 'what about telegram?', start by resolving what 'same' or 'there' refers to in the current thread."
-                                " Do not turn the reply into a generic motivational check-in, status poll, or broad recap unless the user explicitly asks for one."
+                                "The user is continuing this thread."
                             ),
                         }
                     )
@@ -1166,8 +1227,7 @@ class JARVISAgent(Agent):
                             "role": "system",
                             "content": (
                                 "Active specialist lane for this turn:\n"
-                                f"{specialist_body}\n"
-                                "Keep continuity with that working lane when answering this follow-up unless the user clearly changes direction."
+                                f"{specialist_body}"
                             ),
                         }
                     )

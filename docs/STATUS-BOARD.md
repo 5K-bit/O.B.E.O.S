@@ -1,10 +1,11 @@
 # O.B.E.O.S. / D.A.I.S.E. status board
 
 **Read this first in any new session.** It is the single place for where things stand, what's open and what
-comes next. Update it at the end of each pass. The detailed engineering record is still
+comes next. Update it at the end of each pass. **D.A.I.S.E. reads this file live**, so an edit here is all it takes for
+her to know. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-25 (Pass 1: PR #20 waiting to merge)._
+_Last reviewed: 2026-12-26 (PR #20 merged; PR #21 holds Pass 2, the glasses work and the start of Pass 3)._
 
 ---
 
@@ -27,7 +28,7 @@ not, it goes in the parking lot.
 | Area | State |
 |---|---|
 | Canonical checkout | `Documents/Projects 2026/O.B.E.O.S (official …)`, branch `stabilize/pass1-setpoint` |
-| Setpoint + Frame follow-up work | **PR #20 open**: 6 commits on `stabilize/pass1-setpoint`, rebased on #18. Full suite on BLACKFONG **894 passed, 1 skipped** (2026-12-20) |
+| Setpoint + Frame follow-up work | **Merged** 2026-12-26 (PR #20) |
 | Parked for Pass 2 | Short-follow-up context experiment (skipped memories/continuity for "what do you mean by that?"). It broke 14 tests and dropped all continuity, so it was reverted. Kept as `obeos-wip-backups/pass2-experiment-short-followup-context.patch` |
 | Git identity | The repo-local `Codex <codex@local>` override is removed. Commits now use `5K` |
 | Hub exposure | **Live since 2026-12-25.** One hub on **127.0.0.1:8088**; Tailscale `:8443` forwards to it (200), and the LAN address refuses connections. The **LegionHUD** scheduled task owns the hub (`Documents/Codex/2026-09-07/ar/outputs/local-services/supervise.ps1`, backup `.bak-2026-12-25-lan8080`). A Legion kiosk must now use the Tailscale URL |
@@ -36,18 +37,20 @@ not, it goes in the parking lot.
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
 | Backups | `Documents/Projects 2026/obeos-wip-backups/` |
 | Issue #17 BES-1 validation backlog | Open |
-| **D.A.I.S.E. daily chat** | **Blocked: not usable yet.** `llama3.2:3b` on the i7-10610U CPU takes 20–104 s a turn and timed out on 3 of 5 turns. The cause is prompt evaluation time |
+| **D.A.I.S.E. daily chat** | **On `feat/pass2-daise-latency` (PR #21), not live yet.** `llama3.2:3b` on BLACKFONG. Ordinary chat started in 2–5 s and answers from the board or documents in 5–11 s; with learned memory added, 5–12 s in a short test, so re-measure once live (was 14–72 s, 2 of 5 turns finishing). She now recommends real work from this board. The small model still gets details wrong |
 
 ## Open threads, in priority order
 
-1. **Merge PR #20** once CI is green, then fast-forward local `main`.
-2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
+1. **Merge PR #21 and put it live.** It holds Pass 2, the glasses work and the first part of Pass 3. She stays slow
+   and forgetful in daily use until the live checkout runs it.
+2. **Clear the junk out of her old memory (Pass 3).** About 100 saved "projects" are chatter such as "Time is it", and
+   the index holds test entries and library files. Needs the operator's OK.
+3. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
    folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
-3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
-   them read `BLACKFONG_HUD_PORT` (Pass 3).
-4. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
+4. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
+   them read `BLACKFONG_HUD_PORT` (Pass 4).
+5. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
    LegionHUD-started hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
-5. **D.A.I.S.E. latency (the real blocker).** See Pass 2.
 6. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
    compatibility ledger with no consumer.
 7. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
@@ -77,7 +80,7 @@ not, it goes in the parking lot.
 ## The pass plan
 
 Work in whole passes across the system, not one feature at a time. Each pass ends with tests green,
-everything committed, and this board updated.
+everything committed, **its PR merged** (none left open to be forgotten), and this board updated.
 
 ### Pass 1: Consolidate (no new features)
 Land the WIP in commits and a PR. Merge #18. Fix the hub bind. Harvest and retire the old clone. Prune
@@ -93,18 +96,62 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
 - Re-run `tools/probe_daise_conversation.py`. Gate: 5/5 turns, first token under 5 s, answers on topic.
 **Done when:** you'd actually choose to talk to her every day.
 
-### Pass 3: One D.A.I.S.E. on every surface
+**Pass 2 results (2026-12-25)**
+- Slow because each turn re-read the whole conversation, unrelated index matches (comics, Python library files)
+  went into every prompt, and `localhost` cost 2 s per request. All three are fixed.
+- Tests wrote into the real event log and index from August to 2026-12-20. "Call me Five" was test data. Tests
+  now use a throwaway data root (`BLACKFONG_DATA_ROOT`) and cannot open a real desktop.
+- The glasses edits from the live checkout are combined into this branch. The originals are still uncommitted there,
+  with a copy in `obeos-wip-backups/glasses-edits-2026-12-26.patch`.
+
+**Added 2026-12-26**
+- `project_docs.py` reads this board, the README and `docs/*.md` when a question needs them. Next-step questions use
+  the open threads above, and nothing has to be fed or re-indexed.
+- When nothing is recorded, she is told to give her own reasoned view and never to invent project facts.
+- Questions are no longer saved as "projects", unrelated saved work stays out of ordinary questions, and "why that one"
+  gets the board's recorded reason (she had invented a security vulnerability).
+- Measured on a copy of the real data, all turns answered by the live model: greetings, time and opinions start in
+  2-5 s. Answers that read the board or a document start in 5-11 s, **over the 5 s target**.
+- Still wrong at times with `llama3.2:3b`: in one of the last two runs it cut the end off the hub restart command, and
+  once it claimed to have checked something it had not. Copy commands from the document, not from her.
+
+**Still open in Pass 2**
+- Clean the test entries and library files out of the live index (needs the operator's OK). Events are immutable, so
+  test turns there can only be ignored, not deleted.
+- One pytest group crashes at interpreter exit (0xc0000409) after every test passes. It predates Pass 2.
+
+### Pass 3: She knows, and she learns
+The model itself never changes from being used. What grows is her memory, so that is what has to work.
+1. **Learn from conversation. Built 2026-12-26** (`memory_learning.py`). Two minutes after a chat goes quiet, the local
+   model labels each new statement as worth keeping or not. She keeps the operator's exact words with the date, and a
+   newer statement replaces an older one on the same subject. Questions are skipped, and so is anything that looks like
+   a password or card number. "Remember that ...", "forget about ..." and "what do you know about me" work now.
+   Learning starts with the first chat after it goes live, not with old history. The four old text patterns still run
+   and should be retired with step 2. Recall matches words and keywords, so an unusual phrasing can miss.
+2. **Clean what is there.** Retire the chatter saved as "work", the test entries and the library files in the index
+   (needs the operator's OK; back up first).
+3. **Remember past conversations.** "What did we decide about the hub last week?" finds it by topic and date, from
+   any surface.
+4. **Know the system.** One map of every component from `obeos_ecosystem.toml`, plus the chosen project folders,
+   read-only and refreshed when files change. Keys, tokens and personal folders stay out unless added by name.
+5. **Show and correct it.** A page that lists what she remembers, with delete and edit. (Chat commands work already.)
+6. **Choose her brain.** Compare `llama3.2:3b` with a larger local model on the same questions, and make the model an
+   explicit setting. A hosted model is a separate decision, because conversations would leave this computer.
+**Done when:** you tell her something once, and days later, from a new conversation, she uses it correctly without
+being reminded; and 20 set questions about O.B.E.O.S. get at least 17 right answers.
+
+### Pass 4: One D.A.I.S.E. on every surface
 Every surface goes through the one `operator_chat` path, with shared session and memory: Workspace, TUI,
 HUD, Earth chat, Frame (tap-to-talk, look-and-ask) and phones over Tailscale. One conversation continues
 across devices.
 **Done when:** a question started on the glasses can be followed up on the phone and the desktop.
 
-### Pass 4: Give her hands and senses
+### Pass 5: Give her hands and senses
 Wire child components in as tools and events: Nightwatch/Max-Payne health, EarthGlass weather, Blackforge
 and QuietDrop commands. One discovery authority (`obeos_ecosystem.toml`). D.A.I.S.E. may only claim what a
 tool result proves (this is already the identity rule).
 
-### Pass 5: Cut the setpoint
+### Pass 6: Cut the setpoint
 Clean-clone install on Windows, Kubuntu ISO boot, fresh release evidence from exact SHAs, then tag. Daily-use
 baseline frozen; new features branch from there.
 

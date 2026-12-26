@@ -18,4 +18,4 @@ def test_ollama_warmup_uses_primary_only(monkeypatch):
         return {"status": "error", "error": "unavailable"}
     monkeypatch.setattr(backend_warmup, "warm_ollama_model", warm)
     assert backend_warmup.warm_selected_model()["status"] == "error"
-    assert calls == [{"model": "selected", "timeout": 120}]
+    assert calls == [{"model": "selected", "timeout": 120, "operator_name": None}]

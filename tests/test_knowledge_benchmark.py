@@ -34,7 +34,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from blackfong_ecosystem.config import paths
+from blackfong_ecosystem.config import Paths
 from blackfong_ecosystem.ingestion.source_registry import SourceRegistry, slugify_collection
 from blackfong_ecosystem.knowledge_intel import collections as collections_mod
 from blackfong_ecosystem.knowledge_intel import coverage as coverage_mod
@@ -44,6 +44,9 @@ from blackfong_ecosystem.knowledge_intel import timeline as timeline_mod
 from blackfong_ecosystem.knowledge_intel.collection_registry import CollectionRegistry
 from blackfong_ecosystem.knowledge_intel.provenance import KnowledgeProvenanceService
 from blackfong_ecosystem.knowledge_intel.summaries import build_summary, KIND_COLLECTION
+
+# Read-only checks of the real collections, so not the throwaway data root other tests use.
+paths = Paths.from_root(Path(__file__).resolve().parents[1])
 
 BENCHMARK_DIR = Path(__file__).parent / "benchmark" / "knowledge"
 REFRESH = os.getenv("BENCHMARK_REFRESH") == "1"
