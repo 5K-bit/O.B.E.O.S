@@ -321,6 +321,14 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         finally:
             self._derived_memory_bootstrapped = True
 
+    def warm_for_chat(self) -> str:
+        """Do the slow first reads of memory and the index; return the operator's name if known."""
+        self._ensure_derived_memory_bootstrap()
+        self.vector_store.search("warmup", k=1)
+        memories = self.list_global_memories(query="", limit=8)
+        profile = self.operator_profile_snapshot(session_id="", global_memories=memories)
+        return str(profile.get("preferred_name") or "").strip()
+
     def _persist_derived_memory(
         self,
         *,

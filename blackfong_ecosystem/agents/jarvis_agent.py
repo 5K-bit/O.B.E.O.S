@@ -1112,11 +1112,13 @@ class JARVISAgent(Agent):
         if add_followup_guidance:
             omitted_prompt_sections.update({"Conversation continuity", "Specialist continuity"})
         if (has_history and guidance_kind == "followup") or str(
-            (context.get("runtime_truth") or {}).get("kind") or ""
-        ).strip() in {"greeting", "time"}:
+            (context.get("runtime_truth") or {}).get("response") or ""
+        ).strip():
             # The exchange above, or the verified fact, is the answer. Stored topics that merely
             # share a word with a terse question pull a small model off it.
-            omitted_prompt_sections.update({"Relevant global memory", "Session summaries"})
+            omitted_prompt_sections.update(
+                {"Relevant global memory", "Session summaries", "Bounded retrieval context"}
+            )
         if compact_stance and "Conversational stance:" in prompt_context:
             compacted_prompt_sections.add("Conversational stance")
         chat_prompt_context = _compact_prompt_context_for_chat(

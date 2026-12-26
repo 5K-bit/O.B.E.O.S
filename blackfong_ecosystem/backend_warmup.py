@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, Optional, Sequence
 import httpx
 
 from .config import chat_settings
-from .daise_identity import CHAT_SYSTEM_PROMPT
+from .daise_identity import chat_system_prompt
 from .http_clients import client_for
 from .cancellation import CancellationToken, cancellation_scope, cancellation_resource, raise_if_cancelled, RequestCancelled
 
@@ -22,6 +22,7 @@ def warm_ollama_model(
     model: Optional[str] = None,
     keep_alive: Optional[str] = None,
     timeout: float = 45.0,
+    operator_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ping Ollama to load a model into memory."""
     target_model = model or chat_settings.model_for_agent("daise")
@@ -37,7 +38,7 @@ def warm_ollama_model(
     messages = [{"role": "user", "content": "hi"}]
     if use_daise_runtime:
         # Read the static instructions now, so the first real turn finds them cached.
-        messages.insert(0, {"role": "system", "content": CHAT_SYSTEM_PROMPT})
+        messages.insert(0, {"role": "system", "content": chat_system_prompt(operator_name=operator_name)})
     payload = {
         "model": target_model,
         "messages": messages,
@@ -104,11 +105,19 @@ def warm_model_chain(
 
 def warm_selected_model() -> Dict[str, Any]:
     """Warm exactly the configured conversation lane, never a fallback chain."""
+    operator_name = None
+    try:
+        from .conversation_memory import conversation_memory_service
+        operator_name = conversation_memory_service.warm_for_chat() or None
+    except RequestCancelled:
+        raise
+    except Exception as exc:  # The model is still worth warming without memory.
+        logger.debug("Memory warmup failed: %s", exc)
     if chat_settings.daise_backend == "llamacpp":
         from .llamacpp_process import wait_for_local_model
         return wait_for_local_model()
     return warm_ollama_model(model=chat_settings.model_for_agent("daise"),
-                             timeout=chat_settings.ollama_timeout)
+                             timeout=chat_settings.ollama_timeout, operator_name=operator_name)
 
 
 class BackendWarmupWorker:

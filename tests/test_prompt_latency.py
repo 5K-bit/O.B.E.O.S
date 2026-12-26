@@ -177,3 +177,36 @@ def test_one_shared_word_needs_a_close_match():
     assert subjects == {"rough"}
     assert not is_on_subject({"text": "a rough night in the alley", "relevance": 0.45}, subjects, [])
     assert is_on_subject({"text": "a rough night in the alley", "relevance": 0.55}, subjects, [])
+
+
+def test_warmup_includes_the_operator_name_a_real_turn_sends(posted, monkeypatch):
+    from blackfong_ecosystem.conversation_memory import conversation_memory_service
+    from blackfong_ecosystem.daise_identity import chat_system_prompt
+
+    monkeypatch.setattr(conversation_memory_service, "warm_for_chat", lambda: "Mira")
+    backend_warmup.warm_selected_model()
+    assert posted[0]["messages"][0]["content"] == chat_system_prompt(operator_name="Mira")
+
+
+def test_warmup_continues_when_memory_is_unavailable(posted, monkeypatch):
+    from blackfong_ecosystem.conversation_memory import conversation_memory_service
+
+    def broken():
+        raise RuntimeError("locked")
+
+    monkeypatch.setattr(conversation_memory_service, "warm_for_chat", broken)
+    assert backend_warmup.warm_selected_model()["status"] == "ready"
+
+
+def test_next_step_guidance_names_recorded_work_and_skips_stored_questions(memory):
+    from blackfong_ecosystem.daise import DAISE
+
+    daise = DAISE.create_default(
+        event_store=memory.event_store, vector_store=memory.vector_store, memory_service=memory
+    )
+    topics = ["what can i do to improve obeos?", "Time is it", "OBEOS file visibility"]
+    guidance = daise._build_grounded_improvement_guidance(work_topics=topics)
+    assert "OBEOS file visibility" in guidance
+    assert "what can i do" not in guidance and "Time is it" not in guidance
+
+    assert "no specific open" in daise._build_grounded_improvement_guidance(work_topics=topics[:2])

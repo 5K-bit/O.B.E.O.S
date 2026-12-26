@@ -28,9 +28,8 @@ class Paths:
     knowledge_bundle_root: Path
 
     @staticmethod
-    def from_root(root: Path) -> "Paths":
-        # The override lets tests and probes run without touching the operator's real history.
-        data_root = Path(os.getenv("BLACKFONG_DATA_ROOT") or root / "data")
+    def from_root(root: Path, data_root: Path | None = None) -> "Paths":
+        data_root = data_root or root / "data"
         artifacts_root = data_root / "artifacts"
         capsules_root = artifacts_root / "capsules"
         events_db = data_root / "events.db"
@@ -598,7 +597,12 @@ class GPSSettings:
         )
 
 
-paths = Paths.from_root(Path(__file__).resolve().parents[1])
+# The override lets tests and probes run without touching the operator's real history.
+_data_root_override = os.getenv("BLACKFONG_DATA_ROOT")
+paths = Paths.from_root(
+    Path(__file__).resolve().parents[1],
+    data_root=Path(_data_root_override) if _data_root_override else None,
+)
 identity = SystemIdentity()
 chat_settings = ChatSettings.from_env()
 llamacpp_settings = LlamaCppSettings.from_env(paths.root)

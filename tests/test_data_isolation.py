@@ -16,9 +16,8 @@ def test_default_stores_stay_out_of_the_real_data_folder():
     assert Path(EventStore().db_path) == paths.events_db
 
 
-def test_data_root_defaults_to_the_repository(monkeypatch):
-    monkeypatch.delenv("BLACKFONG_DATA_ROOT")
-    assert Paths.from_root(REPO).events_db == REPO / "data" / "events.db"
+def test_an_explicit_root_keeps_its_own_data_folder(tmp_path):
+    assert Paths.from_root(tmp_path).events_db == tmp_path / "data" / "events.db"
 
 
 def test_launching_the_workspace_starts_no_process():

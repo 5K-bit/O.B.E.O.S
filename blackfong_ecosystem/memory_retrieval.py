@@ -112,6 +112,9 @@ class SemanticRetrieval:
             if enriched is not None:
                 annotated_hits.append(enriched)
         for result in results:
+            # Stored work items already reach ordinary chat through global memory.
+            if ordinary_chat and (result.get("metadata") or {}).get("memory_type"):
+                continue
             enriched = self._annotate_semantic_hit(
                 result,
                 query_tokens=query_tokens,

@@ -36,7 +36,7 @@ not, it goes in the parking lot.
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
 | Backups | `Documents/Projects 2026/obeos-wip-backups/` |
 | Issue #17 BES-1 validation backlog | Open |
-| **D.A.I.S.E. daily chat** | **Blocked: not usable yet.** `llama3.2:3b` on the i7-10610U CPU takes 20–104 s a turn and timed out on 3 of 5 turns. The cause is prompt evaluation time |
+| **D.A.I.S.E. daily chat** | **Fast on `feat/pass2-daise-latency`, not live yet.** `llama3.2:3b` on BLACKFONG, 2026-12-25, copy of the real history and index, two runs: 10 of 10 turns answered by the live model, first token 0.8–4.9 s (was 14–72 s, 2 of 5 turns finishing). Replies are on topic but plain: the 3B model repeats greetings, once called itself D.A.I.S.Y., and has no recorded work to recommend |
 
 ## Open threads, in priority order
 
@@ -47,7 +47,7 @@ not, it goes in the parking lot.
    them read `BLACKFONG_HUD_PORT` (Pass 3).
 4. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
    LegionHUD-started hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
-5. **D.A.I.S.E. latency (the real blocker).** See Pass 2.
+5. **D.A.I.S.E. speed is solved on the Pass 2 branch; answer quality is next.** See Pass 2.
 6. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
    compatibility ledger with no consumer.
 7. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
@@ -92,6 +92,22 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
   Keep local as the offline default, with honest, visible degradation either way.
 - Re-run `tools/probe_daise_conversation.py`. Gate: 5/5 turns, first token under 5 s, answers on topic.
 **Done when:** you'd actually choose to talk to her every day.
+
+**Pass 2 results (2026-12-25)**
+- Slow because each turn re-read the whole conversation, unrelated index matches (comics, Python library files)
+  went into every prompt, and `localhost` cost 2 s per request. All three are fixed.
+- Tests wrote into the real event log and index from August to 2026-12-20. "Call me Five" was test data. Tests
+  now use a throwaway data root (`BLACKFONG_DATA_ROOT`) and cannot open a real desktop.
+- Merging: the Brilliant Frame session has uncommitted edits to `daise_identity.py`, `jarvis_agent.py`,
+  `config.py` and `frame_bridge.py`. Keep this branch's `chat_system_prompt` and its `_warm_up`/`_prime_model`.
+
+**Still open in Pass 2**
+- Clean the test entries and library files out of the live index (needs the operator's OK). Events are immutable, so
+  test turns there can only be ignored, not deleted.
+- Re-index the project docs: "how does the frame bridge work" and "how do I restart the hub" find nothing.
+- Give her real work to recommend. This board is the obvious source.
+- Backend choice as an explicit setting: a larger model is the way to better answers.
+- One pytest group crashes at interpreter exit (0xc0000409) after every test passes. It predates Pass 2.
 
 ### Pass 3: One D.A.I.S.E. on every surface
 Every surface goes through the one `operator_chat` path, with shared session and memory: Workspace, TUI,

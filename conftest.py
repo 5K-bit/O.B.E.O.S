@@ -32,6 +32,13 @@ for project_root in (
         sys.path.append(str(candidate))
 
 
+# PySide6 inspects modules as they import, which breaks Textual's lazy widgets if it loads before the TUI.
+try:
+    import blackfong_ecosystem.ui.blackcomputer_tui  # noqa: F401
+except ImportError:
+    pass
+
+
 @pytest.fixture(autouse=True)
 def _no_real_desktop(monkeypatch):
     """Report a launch without opening a desktop shell that would outlive the test run."""

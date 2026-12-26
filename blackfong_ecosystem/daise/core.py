@@ -40,6 +40,18 @@ TraceCallback = Callable[[Dict[str, Any]], None]
 
 from .report_orchestration import AgentReport, ReportOrchestration
 
+_QUESTION_OR_CHATTER = re.compile(
+    r"^(?:what|why|how|when|where|who|which|are|is|am|can|could|do|does|did|will|would|should|have|has"
+    r"|i|you|hello|hi|hey|time)\b|\?",
+    re.IGNORECASE,
+)
+
+
+def _names_work(topic: str) -> bool:
+    """Whether a stored topic names work, not a question that was captured as if it did."""
+    return not _QUESTION_OR_CHATTER.search(topic.strip())
+
+
 @dataclass
 class DAISE(ReportOrchestration):
     """
@@ -3028,11 +3040,14 @@ class DAISE(ReportOrchestration):
                 "treat TinyProgrammer startup and reliability as first-class observability work so failures surface as grounded status instead of vague chat behavior"
             )
         if not recommendations:
-            recommendations.append(
-                "keep moving more operator questions onto grounded local truth, memory, and retrieval before asking the live model to improvise"
-            )
-            recommendations.append(
-                "use the active work in shared memory as the default source of next-step guidance so O.B.E.O.S. recommendations stay tied to the real project state"
+            # Only what memory holds. Advice with no project behind it reads as fact to the model.
+            address = f"{preferred_name}, " if preferred_name else ""
+            named_work = [topic for topic in active_work if _names_work(topic)][:3]
+            if not named_work:
+                return f"{address}no specific open O.B.E.O.S. work is recorded in memory. Ask what matters most right now."
+            return (
+                f"{address}open O.B.E.O.S. work recorded in memory, most relevant first: "
+                f"{'; '.join(named_work)}. Nothing is recorded about its priority or progress."
             )
 
         recommendations = recommendations[:3]
