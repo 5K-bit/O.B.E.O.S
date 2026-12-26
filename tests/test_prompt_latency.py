@@ -209,4 +209,4 @@ def test_next_step_guidance_names_recorded_work_and_skips_stored_questions(memor
     assert "OBEOS file visibility" in guidance
     assert "what can i do" not in guidance and "Time is it" not in guidance
 
-    assert "no specific open" in daise._build_grounded_improvement_guidance(work_topics=topics[:2])
+    assert "think it through yourself" in daise._build_grounded_improvement_guidance(work_topics=topics[:2])

@@ -28,6 +28,7 @@ from ..model_routing import (
 )
 from ..gps_service import GPSService
 from ..policy_engine import PolicyEngine
+from ..project_docs import project_docs
 from ..retrieval_profiles import normalize_retrieval_profile, retrieval_profile_settings
 from ..runtime_ownership import get_shared_memory_chamber
 from ..storage import ChromaVectorStore, EventStore, NullVectorStore, VectorStore
@@ -50,6 +51,25 @@ _QUESTION_OR_CHATTER = re.compile(
 def _names_work(topic: str) -> bool:
     """Whether a stored topic names work, not a question that was captured as if it did."""
     return not _QUESTION_OR_CHATTER.search(topic.strip())
+
+
+_ASKS_WHY = re.compile(r"^(?:but |and |ok |okay )?(?:why|how come)(?: (?:that|this|it|is|one|first|so|thing|the)){0,4}$")
+_THINK_FOR_YOURSELF = (
+    "Nothing is recorded about this, so think it through yourself: suggest one concrete step for O.B.E.O.S., "
+    "say why, and say it is your own idea."
+)
+
+
+def _next_step_from_board() -> str:
+    """The operator's own priorities, read from the status board as it stands now."""
+    items = project_docs.open_work(limit=3)
+    if not items:
+        return ""
+    first, later = items[0], [item.split(". ", 1)[0].rstrip(".")[:70] for item in items[1:]]
+    text = f"Top of the project board: {first[:200]}"
+    if later:
+        text += f" After that: {'; '.join(later)}."
+    return f"{text} Recommend the first and say why."
 
 
 @dataclass
@@ -2105,6 +2125,15 @@ class DAISE(ReportOrchestration):
                 operator_profile = {}
         work_update_topics = self._extract_grounded_work_update_topics(user_input)
 
+        next_step_reason = self._next_step_reason(normalized_compact, session_id=session_id)
+        if next_step_reason:
+            return {
+                "kind": "next_step_reason",
+                "source": "obeos_project_board",
+                "response": next_step_reason,
+                "observation": {"preferred_name": operator_profile.get("preferred_name")},
+            }
+
         if self._matches_greeting_truth(normalized_compact):
             greeting = self._build_grounded_greeting(
                 normalized_compact=normalized_compact,
@@ -2986,6 +3015,23 @@ class DAISE(ReportOrchestration):
             response += " That is how I can carry forward your preferences and recent work."
         return response
 
+    def _next_step_reason(self, normalized_compact: str, *, session_id: Optional[str]) -> str:
+        """The board's reason, when "why that one" follows a next-step answer. Without it a small model invents one."""
+        if not session_id or not _ASKS_WHY.match(normalized_compact):
+            return ""
+        asked = [
+            self._compact_truth_text(str(message.get("text") or "").lower())
+            for message in self.conversation_memory.get_session_messages(session_id, limit=6)
+            if message.get("role") == "user"
+        ]
+        previous = next((text for text in reversed(asked) if text != normalized_compact), "")
+        if not (self._matches_improvement_guidance_truth(previous) or self._matches_project_reflection_truth(previous)):
+            return ""
+        items = project_docs.open_work(limit=1)
+        if not items:
+            return ""
+        return f"The board's top item and its recorded reason: {items[0][:200]} Give only this reason."
+
     def _build_grounded_improvement_guidance(
         self,
         *,
@@ -3012,6 +3058,9 @@ class DAISE(ReportOrchestration):
             marker in normalized_compact
             for marker in ("response time", "responses faster", "reply faster", "latency", "reply time")
         )
+        board = "" if asks_latency else _next_step_from_board()
+        if board:
+            return board
         if asks_latency or "response latency" in lowered_topics:
             recommendations.append(
                 "keep standard chat on the smallest useful prompt by favoring grounded answers for recap, identity, and status turns before they ever hit Ollama"
@@ -3044,7 +3093,7 @@ class DAISE(ReportOrchestration):
             address = f"{preferred_name}, " if preferred_name else ""
             named_work = [topic for topic in active_work if _names_work(topic)][:3]
             if not named_work:
-                return f"{address}no specific open O.B.E.O.S. work is recorded in memory. Ask what matters most right now."
+                return _THINK_FOR_YOURSELF
             return (
                 f"{address}open O.B.E.O.S. work recorded in memory, most relevant first: "
                 f"{'; '.join(named_work)}. Nothing is recorded about its priority or progress."
@@ -3071,7 +3120,13 @@ class DAISE(ReportOrchestration):
             if str(item).strip()
         ]
         active_work = list(dict.fromkeys(active_work))
+        asks_next_step = any(marker in normalized_compact for marker in ("should we do next", "should go next", "next in obeos"))
+        board = _next_step_from_board() if asks_next_step else ""
+        if board:
+            return board
         if not active_work:
+            if asks_next_step:
+                return _THINK_FOR_YOURSELF
             active_work = ["shared memory grounding", "response latency", "operator surface cohesion"]
 
         opening = "From the grounded O.B.E.O.S. picture I have right now"
@@ -3332,7 +3387,10 @@ class DAISE(ReportOrchestration):
         if not normalized_compact or len(normalized_compact.split()) > 18:
             return False
         tokens = set(re.findall(r"[a-z0-9']+", normalized_compact))
-        name_shape = bool(tokens.intersection({"name", "called", "call"})) and bool(
+        names_something_else = re.search(
+            r"\byou (?:name|call) (?:a|an|the|my|our|this|that|these|those|it|him|her|them)\b", normalized_compact
+        )
+        name_shape = not names_something_else and bool(tokens.intersection({"name", "called", "call"})) and bool(
             tokens.intersection({"your", "you", "daise"})
         )
         identity_shape = bool(tokens.intersection({"who", "what"})) and bool(

@@ -1,10 +1,11 @@
 # O.B.E.O.S. / D.A.I.S.E. status board
 
 **Read this first in any new session.** It is the single place for where things stand, what's open and what
-comes next. Update it at the end of each pass. The detailed engineering record is still
+comes next. Update it at the end of each pass. **D.A.I.S.E. reads this file live**, so an edit here is all it takes for
+her to know. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-25 (Pass 1: PR #20 waiting to merge)._
+_Last reviewed: 2026-12-26 (PR #20 and draft PR #21 waiting to merge; roadmap for Pass 3 on)._
 
 ---
 
@@ -36,18 +37,20 @@ not, it goes in the parking lot.
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
 | Backups | `Documents/Projects 2026/obeos-wip-backups/` |
 | Issue #17 BES-1 validation backlog | Open |
-| **D.A.I.S.E. daily chat** | **Fast on `feat/pass2-daise-latency`, not live yet.** `llama3.2:3b` on BLACKFONG, 2026-12-25, copy of the real history and index, two runs: 10 of 10 turns answered by the live model, first token 0.8–4.9 s (was 14–72 s, 2 of 5 turns finishing). Replies are on topic but plain: the 3B model repeats greetings, once called itself D.A.I.S.Y., and has no recorded work to recommend |
+| **D.A.I.S.E. daily chat** | **On `feat/pass2-daise-latency` (PR #21), not live yet.** `llama3.2:3b` on BLACKFONG. Ordinary chat starts in 2–5 s and answers from the board or documents in 5–11 s (was 14–72 s, 2 of 5 turns finishing). She now recommends real work from this board. The small model still gets details wrong |
 
 ## Open threads, in priority order
 
-1. **Merge PR #20** once CI is green, then fast-forward local `main`.
-2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
+1. **Merge Pass 1 (PR #20), then Pass 2 (PR #21).** She stays slow in daily use until both are live.
+   The uncommitted glasses edits must be combined with Pass 2.
+2. **Make D.A.I.S.E.'s memory actually learn (Pass 3).** Today four text patterns decide what she keeps, and most of
+   her 114 saved work items are chatter such as "Time is it".
+3. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
    folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
-3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
-   them read `BLACKFONG_HUD_PORT` (Pass 3).
-4. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
+4. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
+   them read `BLACKFONG_HUD_PORT` (Pass 4).
+5. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
    LegionHUD-started hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
-5. **D.A.I.S.E. speed is solved on the Pass 2 branch; answer quality is next.** See Pass 2.
 6. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
    compatibility ledger with no consumer.
 7. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
@@ -77,7 +80,7 @@ not, it goes in the parking lot.
 ## The pass plan
 
 Work in whole passes across the system, not one feature at a time. Each pass ends with tests green,
-everything committed, and this board updated.
+everything committed, **its PR merged** (none left open to be forgotten), and this board updated.
 
 ### Pass 1: Consolidate (no new features)
 Land the WIP in commits and a PR. Merge #18. Fix the hub bind. Harvest and retire the old clone. Prune
@@ -101,26 +104,50 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
 - Merging: the Brilliant Frame session has uncommitted edits to `daise_identity.py`, `jarvis_agent.py`,
   `config.py` and `frame_bridge.py`. Keep this branch's `chat_system_prompt` and its `_warm_up`/`_prime_model`.
 
+**Added 2026-12-26**
+- `project_docs.py` reads this board, the README and `docs/*.md` when a question needs them. Next-step questions use
+  the open threads above, and nothing has to be fed or re-indexed.
+- When nothing is recorded, she is told to give her own reasoned view and never to invent project facts.
+- Questions are no longer saved as "projects", unrelated saved work stays out of ordinary questions, and "why that one"
+  gets the board's recorded reason (she had invented a security vulnerability).
+- Measured on a copy of the real data, all turns answered by the live model: greetings, time and opinions start in
+  2-5 s. Answers that read the board or a document start in 5-11 s, **over the 5 s target**.
+- Still wrong at times with `llama3.2:3b`: in one of the last two runs it cut the end off the hub restart command, and
+  once it claimed to have checked something it had not. Copy commands from the document, not from her.
+
 **Still open in Pass 2**
 - Clean the test entries and library files out of the live index (needs the operator's OK). Events are immutable, so
   test turns there can only be ignored, not deleted.
-- Re-index the project docs: "how does the frame bridge work" and "how do I restart the hub" find nothing.
-- Give her real work to recommend. This board is the obvious source.
-- Backend choice as an explicit setting: a larger model is the way to better answers.
 - One pytest group crashes at interpreter exit (0xc0000409) after every test passes. It predates Pass 2.
 
-### Pass 3: One D.A.I.S.E. on every surface
+### Pass 3: She knows, and she learns
+The model itself never changes from being used. What grows is her memory, so that is what has to work.
+1. **Learn from conversation.** When a conversation goes quiet, have the model pull out facts, decisions, preferences
+   and open work, each linked to the turn it came from. This replaces the four text patterns. Newer statements win.
+2. **Clean what is there.** Retire the chatter saved as "work", the test entries and the library files in the index
+   (needs the operator's OK; back up first).
+3. **Remember past conversations.** "What did we decide about the hub last week?" finds it by topic and date, from
+   any surface.
+4. **Know the system.** One map of every component from `obeos_ecosystem.toml`, plus the chosen project folders,
+   read-only and refreshed when files change. Keys, tokens and personal folders stay out unless added by name.
+5. **Show and correct it.** "What do you know about me?" lists it. "Forget that" and "that's wrong" work.
+6. **Choose her brain.** Compare `llama3.2:3b` with a larger local model on the same questions, and make the model an
+   explicit setting. A hosted model is a separate decision, because conversations would leave this computer.
+**Done when:** you tell her something once, and days later, from a new conversation, she uses it correctly without
+being reminded; and 20 set questions about O.B.E.O.S. get at least 17 right answers.
+
+### Pass 4: One D.A.I.S.E. on every surface
 Every surface goes through the one `operator_chat` path, with shared session and memory: Workspace, TUI,
 HUD, Earth chat, Frame (tap-to-talk, look-and-ask) and phones over Tailscale. One conversation continues
 across devices.
 **Done when:** a question started on the glasses can be followed up on the phone and the desktop.
 
-### Pass 4: Give her hands and senses
+### Pass 5: Give her hands and senses
 Wire child components in as tools and events: Nightwatch/Max-Payne health, EarthGlass weather, Blackforge
 and QuietDrop commands. One discovery authority (`obeos_ecosystem.toml`). D.A.I.S.E. may only claim what a
 tool result proves (this is already the identity rule).
 
-### Pass 5: Cut the setpoint
+### Pass 6: Cut the setpoint
 Clean-clone install on Windows, Kubuntu ISO boot, fresh release evidence from exact SHAs, then tag. Daily-use
 baseline frozen; new features branch from there.
 

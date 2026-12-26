@@ -40,6 +40,14 @@ except ImportError:
 
 
 @pytest.fixture(autouse=True)
+def _no_live_project_docs(monkeypatch, tmp_path_factory):
+    """Keep replies under test independent of what the status board says today."""
+    from blackfong_ecosystem.project_docs import project_docs
+
+    monkeypatch.setattr(project_docs, "root", tmp_path_factory.getbasetemp() / "no-project-docs")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_desktop(monkeypatch):
     """Report a launch without opening a desktop shell that would outlive the test run."""
     from types import SimpleNamespace

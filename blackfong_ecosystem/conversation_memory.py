@@ -22,7 +22,7 @@ from .storage import ChromaVectorStore, EventStore, NullVectorStore, VectorStore
 CHAT_EVENT_TYPES = {"agent_query", "agent_response"}
 MEMORY_EVENT_TYPES = {"session_summary", "knowledge_ingested"}
 from .memory_persistence import MemoryPersistence, WORKFLOW_EVENT_TYPES
-from .memory_retrieval import SemanticRetrieval
+from .memory_retrieval import SemanticRetrieval, subject_words
 
 
 MEMORY_PROFILE_DEFAULTS: Dict[str, Any] = {
@@ -453,7 +453,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         else:
             prompt_budget_tokens = prompt_budget_tokens or chat_settings.deep_prompt_budget_tokens
 
+        next_transcript_limit = None
         if resolved_retrieval_profile == "standard" and prompt_mode != "quick_compact":
+            # This turn's reply and the operator's next message will both be stored by then.
+            next_transcript_limit = self._stable_transcript_limit(session_id, transcript_limit, upcoming=2)
             transcript_limit = self._stable_transcript_limit(session_id, transcript_limit)
         session_messages = self.get_session_messages(session_id, limit=transcript_limit * 2)
         session_messages = [message for message in session_messages
@@ -604,6 +607,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             "agent_name": profile["agent"],
             "memory_profile": {
                 "transcript_window": transcript_limit,
+                "next_transcript_window": next_transcript_limit,
                 "summary_limit": summary_limit,
                 "global_memory_limit": memory_limit,
                 "recent_event_limit": recent_event_limit,
@@ -1420,13 +1424,13 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             "vector_authority": str(paths.vector_db_path),
         }
 
-    def _stable_transcript_limit(self, session_id: str, window: int) -> int:
+    def _stable_transcript_limit(self, session_id: str, window: int, *, upcoming: int = 0) -> int:
         """Keep ``window`` to ``2 * window - 1`` messages, dropping old ones a block at a time.
 
         A window that slides every turn changes the start of the prompt every turn, so the
         model's cached conversation is thrown away each time. This moves it once per block.
         """
-        total = self.event_store.count_events(session_id=session_id, types=SESSION_MESSAGE_TYPES)
+        total = upcoming + self.event_store.count_events(session_id=session_id, types=SESSION_MESSAGE_TYPES)
         return window + (total % window) if total >= window else window
 
     def get_session_messages(self, session_id: str, limit: int = 200) -> List[Dict[str, Any]]:
@@ -4254,8 +4258,15 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             "do you ",
             "did you ",
             "are you ",
-            "is tinyprogrammer ",
-            "is tiny programmer ",
+            "is ",
+            "are ",
+            "am i ",
+            "do i ",
+            "does ",
+            "did ",
+            "should ",
+            "will ",
+            "time is ",
             "tell me ",
             "explain ",
             "describe ",
@@ -5454,6 +5465,13 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                     if summary["summary"]
                 )
             )
+        if retrieval_profile == "standard":
+            # Ranking always returns something; an unrelated project only pulls a small model off the question.
+            subjects = subject_words(query)
+            global_memories = [
+                memory for memory in global_memories
+                if memory["memory_type"] != "active_work_item" or subjects & subject_words(memory["text"])
+            ]
         if global_memories:
             sections.append(
                 "Relevant global memory:\n" + "\n".join(

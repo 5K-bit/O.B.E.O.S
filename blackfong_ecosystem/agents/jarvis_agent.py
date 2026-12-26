@@ -403,7 +403,13 @@ class JARVISAgent(Agent):
                 metadata["response_complete"] = False
             metadata.setdefault("response_path", "live_model")
             if stream_callback is not None and hasattr(chat_backend, "prime_next_turn"):
-                chat_backend.prime_next_turn(messages, user_input, backend_result.text, **backend_options)
+                next_window = (context.get("memory_context", {}).get("memory_profile") or {}).get("next_transcript_window")
+                chat_backend.prime_next_turn(
+                    messages, user_input, backend_result.text,
+                    # The window counts the operator's next message, which is not history yet.
+                    keep_history=int(next_window) - 1 if next_window else None,
+                    **backend_options,
+                )
             metadata.setdefault("health_forced_fallback", False)
             metadata.setdefault("fallback_trigger", None)
             metadata.setdefault("streamed", bool(stream_callback is not None and metadata.get("streamed") is True))
@@ -1119,6 +1125,12 @@ class JARVISAgent(Agent):
             omitted_prompt_sections.update(
                 {"Relevant global memory", "Session summaries", "Bounded retrieval context"}
             )
+        if any(str(hit.get("id") or "").startswith("project-doc:") for hit in memory_context.get("knowledge_hits") or []):
+            # The project's own document answers this; older chat topics only dilute it.
+            omitted_prompt_sections.update(
+                {"Relevant global memory", "Session summaries", "Conversational stance", "Conversation continuity"}
+            )
+            guidance_text = ""
         if compact_stance and "Conversational stance:" in prompt_context:
             compacted_prompt_sections.add("Conversational stance")
         chat_prompt_context = _compact_prompt_context_for_chat(

@@ -57,6 +57,15 @@ Install or remove the task with `-Install` or `-Uninstall` (`-Install` keeps any
 
 One-off commands: `blackfong frame send-text "hello"`, `blackfong frame capture`, `blackfong frame status`.
 
+## Restarting the hub
+
+End the hub's process. Its supervisor (the `Local Services - LegionHUD` task) starts a new one about 10 seconds
+later, and the glasses bridge reconnects by itself. In PowerShell:
+
+```powershell
+Stop-Process -Id (Get-NetTCPConnection -LocalPort 8088 -State Listen).OwningProcess
+```
+
 ## Reaching it from your devices (Tailscale only)
 
 - **iPhone 12 (main)** and **iPhone XS Max (research)**: open `https://blackfong.tail12c001.ts.net:8443`

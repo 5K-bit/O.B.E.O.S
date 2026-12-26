@@ -328,18 +328,31 @@ class OllamaChatBackend(BaseChatBackend):
         )
 
     def prime_next_turn(
-        self, messages: Sequence[Dict[str, str]], user_input: str, reply: str, **options: Any
+        self,
+        messages: Sequence[Dict[str, str]],
+        user_input: str,
+        reply: str,
+        *,
+        keep_history: Optional[int] = None,
+        **options: Any,
     ) -> Optional[threading.Thread]:
         """Have Ollama read the finished exchange while the operator reads the reply.
 
         The next prompt carries this exchange without its private notes, so it is new text to
         the model. Best effort: a failure only means the next turn reads it itself.
+        ``keep_history`` is how many messages the next prompt will keep, so the turn that drops the
+        oldest ones is read ahead of time too.
         """
         items = list(messages)
         if not options.get("fold_turn_notes") or not items or not str(reply or "").strip():
             return None
-        conversation = [items[0]] + [m for m in items[1:-1] if m.get("role") != "system"]
-        conversation += [{"role": "user", "content": user_input}, {"role": "assistant", "content": reply}]
+        history = [m for m in items[1:-1] if m.get("role") != "system"]
+        history += [{"role": "user", "content": user_input}, {"role": "assistant", "content": reply}]
+        if keep_history:
+            history = history[-keep_history:]
+            while history and history[0].get("role") == "assistant":
+                history.pop(0)
+        conversation = [items[0], *history]
         # Templates open a new assistant turn after the last message; ending on a user message keeps
         # the reply itself closed exactly as the next real prompt will have it.
         conversation.append({"role": "user", "content": "ok"})
