@@ -125,6 +125,7 @@ def test_remember_show_and_forget_commands(memory):
     def tell(text):
         return daise._grounded_truth_response(text, session_id="s") or {}
 
+    assert "nothing they have said is saved" in tell("what do you know about me?")["response"]
     assert "you saved" in tell("Remember that my locker number is 212")["response"]
     assert "locker number is 212" in tell("what do you know about me?")["response"]
     assert "you deleted" in tell("forget about my locker")["response"]
