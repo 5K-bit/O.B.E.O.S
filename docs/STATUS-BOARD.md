@@ -4,7 +4,7 @@
 comes next. Update it at the end of each pass. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-20 (Pass 1 in progress)._
+_Last reviewed: 2026-12-25 (Pass 1: PR #20 waiting to merge)._
 
 ---
 
@@ -30,7 +30,7 @@ not, it goes in the parking lot.
 | Setpoint + Frame follow-up work | **PR #20 open**: 6 commits on `stabilize/pass1-setpoint`, rebased on #18. Full suite on BLACKFONG **894 passed, 1 skipped** (2026-12-20) |
 | Parked for Pass 2 | Short-follow-up context experiment (skipped memories/continuity for "what do you mean by that?"). It broke 14 tests and dropped all continuity, so it was reverted. Kept as `obeos-wip-backups/pass2-experiment-short-followup-context.patch` |
 | Git identity | The repo-local `Codex <codex@local>` override is removed. Commits now use `5K` |
-| Hub exposure | Fixed in code: `frame_server.ps1` runs the hub on **127.0.0.1:8088** only, with Tailscale `:8443` meant to forward there. **Not live yet**: the hub still running from before listens on 0.0.0.0:8080, and `:8443` still points at the LAN address `192.168.1.196:8080` |
+| Hub exposure | **Live since 2026-12-25.** One hub on **127.0.0.1:8088**; Tailscale `:8443` forwards to it (200), and the LAN address refuses connections. The **LegionHUD** scheduled task owns the hub (`Documents/Codex/2026-09-07/ar/outputs/local-services/supervise.ps1`, backup `.bak-2026-12-25-lan8080`). A Legion kiosk must now use the Tailscale URL |
 | PR #18 test-suite hygiene | **Merged** 2026-12-20 |
 | Old October clone `C:\Users\New User\O.B.E.O.S` | Nothing on the machine uses it. Its unique edits are saved in `obeos-wip-backups/old-clone-oct-*`. Still on disk (it also hosts the `obeos-evidence` worktree) |
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
@@ -41,12 +41,12 @@ not, it goes in the parking lot.
 ## Open threads, in priority order
 
 1. **Merge PR #20** once CI is green, then fast-forward local `main`.
-2. **Apply the hub change live.** Restart the Frame task and hub on 127.0.0.1:8088, then run
-   `tailscale serve --bg --https=8443 http://127.0.0.1:8088`.
+2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
+   folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
 3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
    them read `BLACKFONG_HUD_PORT` (Pass 3).
-4. **The hub runs on system Python 3.11**, not `.venv`, because `frame_server.ps1` calls bare `python`.
-   Point it at `.venv\Scripts\python.exe`.
+4. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
+   LegionHUD-started hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
 5. **D.A.I.S.E. latency (the real blocker).** See Pass 2.
 6. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
    compatibility ledger with no consumer.

@@ -29,7 +29,9 @@ It also keeps the hub up, checking it every 15 s even while the glasses are conn
 
 - **No hub running:** it starts `blackfong hud` on 127.0.0.1:8088, loopback only (measured: back in about 34 s).
 - **A hub it started stops answering for 3 minutes:** it restarts that hub.
-- **A hub started some other way:** it never kills it, and only logs that it isn't answering.
+- **A hub started some other way:** it never kills it, and only logs that it isn't answering. On BLACKFONG the
+  `Local Services - LegionHUD` task normally starts the hub, so its `supervise.ps1` must use the same address
+  (127.0.0.1:8088). If the two disagree, the bridge can't connect.
 
 Hub output goes to `data\logs\hud.out.log` and `hud.err.log`, with the previous run kept as `*.prev.log`.
 Pass `-NoHub` to manage the hub yourself.

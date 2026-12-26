@@ -92,7 +92,7 @@ function Add-FrameLogLines([string[]]$Lines) {
 function Write-FrameLog([string]$Message) {
     $line = "{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $Message
     Add-FrameLogLines @($line)
-    Write-Output $line
+    Write-Host $line  # not Write-Output: that leaks into Confirm-Hub's return value and reads as success
 }
 
 function Resolve-Hub {
