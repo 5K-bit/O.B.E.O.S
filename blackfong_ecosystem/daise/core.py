@@ -3062,6 +3062,11 @@ class DAISE(ReportOrchestration):
                 shown = "; ".join(describe(memory) for memory in memories[:6])
                 more = f" There are {len(memories) - 6} more." if len(memories) > 6 else ""
                 return f"What the operator has told you, newest first: {shown}.{more}"
+            # Left empty, a small model fills the gap with things the operator never said.
+            return (
+                "Tell the operator: nothing they have said is saved in long-term memory yet. It starts filling from "
+                'your chats, or when they say "remember that ...". State nothing else about them.'
+            )
         return ""
 
     def _next_step_reason(self, normalized_compact: str, *, session_id: Optional[str]) -> str:
