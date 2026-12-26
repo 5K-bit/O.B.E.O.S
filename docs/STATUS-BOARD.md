@@ -5,7 +5,7 @@ comes next. Update it at the end of each pass. **D.A.I.S.E. reads this file live
 her to know. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-26 (PR #20 merged; PR #21 holds Pass 2, the glasses work and the start of Pass 3)._
+_Last reviewed: 2026-12-26 (PR #20 and PR #21 merged; Pass 2, the glasses work and the start of Pass 3 are live)._
 
 ---
 
@@ -27,7 +27,7 @@ not, it goes in the parking lot.
 
 | Area | State |
 |---|---|
-| Canonical checkout | `Documents/Projects 2026/O.B.E.O.S (official …)`, branch `stabilize/pass1-setpoint` |
+| Canonical checkout | `Documents/Projects 2026/O.B.E.O.S (official …)`, branch `main` (switched 2026-12-26) |
 | Setpoint + Frame follow-up work | **Merged** 2026-12-26 (PR #20) |
 | Parked for Pass 2 | Short-follow-up context experiment (skipped memories/continuity for "what do you mean by that?"). It broke 14 tests and dropped all continuity, so it was reverted. Kept as `obeos-wip-backups/pass2-experiment-short-followup-context.patch` |
 | Git identity | The repo-local `Codex <codex@local>` override is removed. Commits now use `5K` |
@@ -37,27 +37,25 @@ not, it goes in the parking lot.
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
 | Backups | `Documents/Projects 2026/obeos-wip-backups/` |
 | Issue #17 BES-1 validation backlog | Open |
-| **D.A.I.S.E. daily chat** | **On `feat/pass2-daise-latency` (PR #21), not live yet.** `llama3.2:3b` on BLACKFONG. Ordinary chat started in 2–5 s and answers from the board or documents in 5–11 s; with learned memory added, 5–12 s in a short test, so re-measure once live (was 14–72 s, 2 of 5 turns finishing). She now recommends real work from this board. The small model still gets details wrong |
+| **D.A.I.S.E. daily chat** | **Live since 2026-12-26** (PR #21), learning from chats included. `llama3.2:3b` on BLACKFONG. In a quiet five-question test, replies started in 0.8–7.7 s, three of five under the 5 s target. They took up to 20 s when two programs used the model at once. The small model still gets details wrong |
 
 ## Open threads, in priority order
 
-1. **Merge PR #21 and put it live.** It holds Pass 2, the glasses work and the first part of Pass 3. She stays slow
-   and forgetful in daily use until the live checkout runs it.
-2. **Clear the junk out of her old memory (Pass 3).** About 100 saved "projects" are chatter such as "Time is it", and
+1. **Clear the junk out of her old memory (Pass 3).** About 100 saved "projects" are chatter such as "Time is it", and
    the index holds test entries and library files. Needs the operator's OK.
-3. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
+2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
    folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
-4. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
+3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
    them read `BLACKFONG_HUD_PORT` (Pass 4).
-5. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
+4. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
    LegionHUD-started hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
-6. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
+5. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
    compatibility ledger with no consumer.
-7. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
+6. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
    upstreamed in EarthGlass.
-8. **Installer.** Kubuntu 24.04 is `boot_untested`, with no ISO built yet.
-9. **Version mismatch.** `pyproject` says 0.1.0 and the docs say v0.9 RC. Pick one before tagging.
-10. **`CLAUDE.md` is stale.** It still names `gemma4-heretic`/llama.cpp as the live model, but the route
+7. **Installer.** Kubuntu 24.04 is `boot_untested`, with no ISO built yet.
+8. **Version mismatch.** `pyproject` says 0.1.0 and the docs say v0.9 RC. Pick one before tagging.
+9. **`CLAUDE.md` is stale.** It still names `gemma4-heretic`/llama.cpp as the live model, but the route
     is Ollama `llama3.2:3b`.
 
 ## Things that cause confusion (rest of Pass 1)
@@ -101,8 +99,8 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
   went into every prompt, and `localhost` cost 2 s per request. All three are fixed.
 - Tests wrote into the real event log and index from August to 2026-12-20. "Call me Five" was test data. Tests
   now use a throwaway data root (`BLACKFONG_DATA_ROOT`) and cannot open a real desktop.
-- The glasses edits from the live checkout are combined into this branch. The originals are still uncommitted there,
-  with a copy in `obeos-wip-backups/glasses-edits-2026-12-26.patch`.
+- The glasses edits from the live checkout are combined into this branch. The live checkout now runs the merged version;
+  a copy of the originals is in `obeos-wip-backups/glasses-edits-2026-12-26.patch`.
 
 **Added 2026-12-26**
 - `project_docs.py` reads this board, the README and `docs/*.md` when a question needs them. Next-step questions use
