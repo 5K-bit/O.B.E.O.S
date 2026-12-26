@@ -170,6 +170,10 @@ class ChatSettings:
     daise_backend: str = "ollama"
     daise_num_predict: int = 2048
     daise_num_ctx: int = 8192
+    # On the supported ThinkPad's Intel UHD iGPU, the local CPU measured faster
+    # than GPU offload for the configured D.A.I.S.E. model. Keep this override
+    # specific to D.A.I.S.E.; Ollama's -1 value restores automatic GPU selection.
+    daise_num_gpu: int = 0
     # Small-display turns (requests carrying reply_char_budget, e.g. Brilliant Frame) are short by
     # construction, so they use a smaller model first, with daise_model as fallback. Empty disables.
     display_model: str = "llama3.2:1b"
@@ -363,6 +367,7 @@ class ChatSettings:
             daise_model=os.getenv("BLACKFONG_DAISE_MODEL", os.getenv("BLACKFONG_JARVIS_MODEL", "llama3.2:3b")),
             daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "2048")),
             daise_num_ctx=int(os.getenv("BLACKFONG_DAISE_NUM_CTX", "8192")),
+            daise_num_gpu=int(os.getenv("BLACKFONG_DAISE_NUM_GPU", "0")),
             display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:1b").strip(),
             earth_explanation_model=os.getenv("BLACKFONG_EARTH_EXPLANATION_MODEL", "gemma3:1b-it-qat"),
             earth_explanation_timeout=float(os.getenv("BLACKFONG_EARTH_EXPLANATION_TIMEOUT", "120")),

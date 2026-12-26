@@ -155,3 +155,6 @@ def test_backend_down_is_reported_as_not_running(tmp_path: Path) -> None:
 
     assert reply["status"] == "error"
     assert reply["error_type"] == "endpoint_not_ready"
+    assert reply["result"]["response"] == ""
+    assert reply["result"]["response_suppressed"] is True
+    assert reply["result"]["response_path"] == reply["result"]["backend_metadata"]["response_path"]

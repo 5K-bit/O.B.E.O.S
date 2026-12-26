@@ -4,7 +4,7 @@ import sys
 from typing import Any, Dict, List, Optional
 
 from .conversation_memory import ConversationMemoryService, conversation_memory_service
-from .operator_session import get_shared_session_id, link_surface
+from .operator_session import get_shared_session_id
 from .model_routing import normalize_response_mode, resolve_response_mode
 from .orchestrator_loader import OrchestratorUnavailable, load_unified_orchestrator
 from .session_turn import SessionBusy, session_turn
@@ -35,8 +35,8 @@ class OperatorChatService:
         text = str(message or "").strip()
         if not text:
             return {"status": "error", "error": "Message is required"}
-        session_id = session_id or get_shared_session_id(surface="operator_chat")
-        link_surface("operator_chat")
+        if session_id is None:
+            session_id = get_shared_session_id(surface="operator_chat")
         request_id = request_id or self.memory_service.create_correlation_id()
         analysis_mode = normalize_response_mode(
             resolve_response_mode(text, analysis_mode, agent_override=agent_override)
@@ -88,6 +88,20 @@ class OperatorChatService:
         except SessionBusy as exc:
             return {"status": "error", "error": str(exc), "error_type": "session_busy",
                     "session_id": session_id, "request_id": request_id}
+        result = dict(result or {})
+        backend_metadata = result.get("backend_metadata")
+        backend_metadata = dict(backend_metadata) if isinstance(backend_metadata, dict) else {}
+        if backend_metadata:
+            result["backend_metadata"] = backend_metadata
+        response_path = result.get("response_path") or backend_metadata.get("response_path")
+        if response_path:
+            result["response_path"] = response_path
+
+        backend_failed = bool(
+            result.get("backend_error")
+            or str(backend_metadata.get("fallback_mode") or "").strip().lower() in {"preemptive", "reactive"}
+            or "fallback" in str(response_path or "").strip().lower()
+        )
         selected_agent = str(result.get("selected_agent") or result.get("agent") or agent_override or "daise")
         payload: Dict[str, Any] = {
             "status": "error" if result.get("error") or result.get("backend_error") else "complete",
@@ -103,6 +117,12 @@ class OperatorChatService:
             payload["error"] = str(result.get("error") or result.get("backend_error"))
             if result.get("error_type"):
                 payload["error_type"] = str(result["error_type"])
+            if backend_failed:
+                # A fallback may be useful for internal diagnosis, but it is
+                # not a model reply. Surfaces render any streamed prefix as
+                # incomplete and display this error instead of stale prose.
+                result["response"] = ""
+                result["response_suppressed"] = True
         if include_messages:
             payload["messages"] = self.memory_service.get_session_messages(session_id, limit=80)
         if include_trace:

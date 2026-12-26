@@ -1262,7 +1262,7 @@ def test_jarvis_uses_preemptive_fallback_when_backend_is_unavailable():
     assert result.get("provider") != "heuristic"
 
 
-def test_degraded_backend_caps_standard_timeout(monkeypatch):
+def test_degraded_recovery_probe_uses_standard_timeout(monkeypatch):
     captured: dict[str, float] = {}
 
     class RecordingBackend(BaseChatBackend):
@@ -1301,7 +1301,7 @@ def test_degraded_backend_caps_standard_timeout(monkeypatch):
         },
     )
 
-    assert captured["timeout"] == 30.0
+    assert captured["timeout"] == agent._backend_options({"analysis_mode": "standard"})["timeout"]
     assert captured["max_attempts"] == 1.0
     assert captured["disable_chain_fallbacks"] is True
     assert result["provider"] == "ollama"
@@ -1311,6 +1311,22 @@ def test_degraded_backend_caps_standard_timeout(monkeypatch):
     assert result["backend_metadata"]["recovery_probe_succeeded"] is True
     assert result["backend_metadata"]["live_lane_attempted"] is True
     assert result["backend_metadata"]["fallback_mode"] == "none"
+
+
+def test_degraded_non_recovery_attempt_keeps_short_timeout():
+    agent = JARVISAgent(
+        chat_backend=ExplodingBackend(),
+        fallback_backend=StubFallbackBackend(),
+    )
+
+    adjusted = agent._apply_backend_health_overrides(
+        {"mode": "standard", "timeout": 90.0, "max_attempts": 2, "retry_read_timeout": True},
+        {"state": "degraded"},
+    )
+
+    assert adjusted["timeout"] == 30.0
+    assert adjusted["max_attempts"] == 1
+    assert adjusted["retry_read_timeout"] is False
 
 
 def test_repeated_recent_failures_force_preemptive_fallback():
@@ -1394,7 +1410,7 @@ def test_conversational_followup_can_retry_live_lane_despite_repeated_recent_fai
         },
     )
 
-    assert captured["timeout"] == 30.0
+    assert captured["timeout"] == agent._backend_options({"analysis_mode": "standard"})["timeout"]
     assert captured["max_attempts"] == 1.0
     assert result["provider"] == "ollama"
     assert result["backend_metadata"]["response_path"] == "live_model"

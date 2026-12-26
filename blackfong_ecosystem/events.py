@@ -10,6 +10,8 @@ from typing import Any, Dict, Literal, TypedDict
 
 EVENT_SOURCES = (
     "earthglass",
+    "maxpayne",
+    "nightwatch",
     "blackbox",
     "project3000",
     "daise",
@@ -40,6 +42,8 @@ EVENT_SOURCES = (
 
 EventSource = Literal[
     "earthglass",
+    "maxpayne",
+    "nightwatch",
     "blackbox",
     "project3000",
     "daise",

@@ -70,7 +70,47 @@ class DockerStackService:
         result["compose_version"] = version
         result["containers"] = self._parse_compose_ps(ps)
         result["active"] = any(container.get("State") == "running" for container in result["containers"])
+        # "containers" above is only this repo's compose project (blackfong-hud).
+        # Also report every container on the engine so other stacks are visible.
+        host = self.host_containers()
+        result["host_containers"] = host["containers"]
+        result["host_container_counts"] = host["counts"]
+        if host.get("error"):
+            result["host_containers_error"] = host["error"]
         return result
+
+    def host_containers(self) -> Dict[str, Any]:
+        """List every container on the Docker engine, not just this compose project."""
+        if not shutil.which("docker"):
+            return {"containers": [], "counts": {"total": 0, "running": 0}, "error": "docker_unavailable"}
+        raw = self._capture(["docker", "ps", "--all", "--no-trunc", "--format", "{{json .}}"])
+        containers = [self._summarize_container(item) for item in self._parse_compose_ps(raw)]
+        containers.sort(key=lambda c: (c["state"] != "running", c["compose_project"] or "~", c["name"]))
+        running = sum(1 for c in containers if c["state"] == "running")
+        payload: Dict[str, Any] = {
+            "containers": containers,
+            "counts": {"total": len(containers), "running": running},
+        }
+        if not raw:
+            payload["error"] = "docker ps returned nothing (engine stopped or no containers)"
+        return payload
+
+    @staticmethod
+    def _summarize_container(item: Dict[str, Any]) -> Dict[str, Any]:
+        labels: Dict[str, str] = {}
+        for pair in str(item.get("Labels") or "").split(","):
+            key, sep, value = pair.partition("=")
+            if sep:
+                labels[key.strip()] = value.strip()
+        return {
+            "name": item.get("Names", ""),
+            "image": item.get("Image", ""),
+            "state": item.get("State", ""),
+            "status": item.get("Status", ""),
+            "ports": item.get("Ports", ""),
+            "compose_project": labels.get("com.docker.compose.project", ""),
+            "id": str(item.get("ID", ""))[:12],
+        }
 
     def up(self, *, execute: bool = True, build: bool = False) -> Dict[str, Any]:
         command = self._compose_cmd() + ["up", "-d"]

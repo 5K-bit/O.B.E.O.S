@@ -58,9 +58,11 @@ Run:
 blackfong verify automated
 blackfong verify surfaces
 blackfong verify integrations
-blackfong desktop start
+blackfong desktop workspace
 blackfong hud --host 127.0.0.1 --port 8080 --no-open-browser
 ```
+
+Run `blackfong desktop start` separately inside the Kubuntu guest when verifying its systemd session transition; that command is not the Windows Workspace launcher.
 
 Confirm:
 

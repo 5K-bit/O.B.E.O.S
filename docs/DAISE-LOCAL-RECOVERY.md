@@ -364,3 +364,64 @@ The supplied Spawn fixture is not evidence of installed-source retrieval.
 - Native offscreen rendering regressions: 10 passed in 36.00 seconds, two existing
   Pydantic warnings. Diff whitespace check passed. These are mocked UI regressions,
   not renewed live-model acceptance. No cloud deployment performed.
+
+## December 5, 2026 — configured-route live retest
+
+- The configured Ollama route served `llama3.2:3b`. The detached five-turn,
+  non-streaming OperatorChatService probe completed only turns 2 and 3. Turn 1
+  and turns 4–5 ended in read timeouts at 75 seconds. The last two exposed
+  irrelevant bounded-memory prose alongside the error. The run is not accepted.
+- An environment-only `llama3.2:1b` run completed all five Standard turns in
+  11–42 seconds. The time answer was correct, but the OBEOS recommendation and
+  “why that one” follow-up were only loosely tied together. The model was not
+  promoted and no repository default changed.
+- A streaming 1B Fast run with the normal 8K context completed all five turns in
+  15–28 seconds, with first tokens in 12–23 seconds. Its project answer drifted
+  toward generic operator-surface recommendations, and the follow-up changed
+  topics. A temporary 2K context run returned an incorrect time and long,
+  irrelevant follow-up text. The smaller context was rejected.
+- A streaming 3B run with an environment-only 256-token ceiling and normal 8K
+  context completed all five Standard turns in 20–104 seconds (first token
+  14–72 seconds). The OBEOS answer was relevant, but the later follow-up took
+  104 seconds. Repeating in Fast mode completed all turns in 33–100 seconds
+  (first token 30–75 seconds), so Fast did not solve the target-host latency.
+- The 1B provider timings attribute 21–33 seconds on later Standard turns to
+  prompt evaluation, with generation taking 1–8 seconds and model loading
+  limited to the first request. The 3B stream also spent 22–72 seconds in prompt
+  evaluation as the transcript grew. Retrieval/context construction and local
+  inference therefore remain the live latency focus; reducing only the context
+  window or reply ceiling is not sufficient.
+- `OperatorChatService` now suppresses fallback prose when a backend failure is
+  returned, promotes `response_path` from backend metadata, and leaves streaming
+  partials available for explicit incomplete-reply rendering. The official
+  conversation probe now streams, records first-token and provider timings, and
+  requires the configured provider, exact model, and `live_model` response path.
+  Six focused runtime-truth tests pass after these changes. Fresh live acceptance
+  with the updated probe and manual Workspace/HUD sign-off remain open.
+
+## December 5, 2026 — prompt duplication and model candidate check
+
+- The model prompt carried continuity and specialist-lane facts twice: once in
+  the memory context and again in dedicated follow-up guidance messages. Chat
+  assembly now omits those repeated sections when the dedicated guidance is
+  present. For grounded stance, it keeps the current shared-focus fact while
+  removing repeated name/role instructions. The transcript and explicit
+  guidance remain intact; prompt metrics report deduplication. The full
+  retrieval/profile run passed 253 tests; its other 12 cases hit sandbox
+  `os.replace` permission errors while using AppData temp files. Rerunning those
+  exact 12 with a workspace-local pytest temp directory passed all 12. After
+  refining compaction to preserve active work, four focused prompt regressions
+  passed, including the new active-work preservation case.
+- The isolated `llama3.2:1b` comparison is not a suitable replacement: although
+  some short turns completed in 2.7–5.0 seconds after startup, it reversed a
+  simple event order and failed a source-grounded Spawn question. The configured
+  3B default remains unchanged. This isolated result is not a substitute for the
+  full service path or the pending target-host live acceptance.
+- Prompt deduplication has not yet been measured against a live provider in this
+  checkpoint; the local Ollama endpoint was unavailable to this execution
+  environment. It is a low-risk reduction to duplicated prompt content, not
+  evidence that D.A.I.S.E. latency has passed.
+- Standard chat now caps its raw transcript at six messages (three exchanges),
+  while keeping the generated `Conversation continuity` summary. A focused
+  runtime check confirmed both behaviors. This reduces prompt input but does
+  not establish live-provider latency or quality acceptance.

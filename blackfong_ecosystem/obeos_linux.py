@@ -804,6 +804,7 @@ class OBEOSLinuxPlatformService:
             output_root / "etc" / "obeos" / "degraded_boot_fallback.md": self._degraded_boot_readme(),
             output_root / "etc" / "systemd" / "system" / "getty@tty1.service.d" / "override.conf": self._getty_override(),
             output_root / "etc" / "systemd" / "system" / self.boot_profile.tui_service_name: self._tui_service_unit(),
+            output_root / "etc" / "xdg" / "autostart" / "obeos-workspace.desktop": self._desk_workspace_autostart(),
             output_root / "opt" / "obeos" / "bin" / "bootstrap-kubuntu-guest.sh": self._guest_bootstrap_script(),
             output_root / "opt" / "obeos" / "bin" / "apply-obeos-branding.sh": self._apply_branding_script(),
             output_root / "opt" / "obeos" / "bin" / "launch-blackcomputer-tui.sh": self._launch_tui_script(),
@@ -827,6 +828,7 @@ class OBEOSLinuxPlatformService:
             output_root / "opt" / "daise" / "README.md": self._daise_runtime_readme(),
             output_root / "var" / "lib" / "obeos" / ".keep": "",
             output_root / "usr" / "share" / "applications" / "obeos-return-to-tui.desktop": self._return_to_tui_desktop_file(),
+            output_root / "usr" / "share" / "applications" / "blackfong-workspace.desktop": self._desk_workspace_application(),
             output_root / "remaster" / "build-kubuntu-remaster.sh": self._remaster_script(),
         }
         directories = [
@@ -1345,6 +1347,8 @@ Contents:
 - `opt/blackfong/blackfong_ecosystem`: runtime Python application source.
 - `opt/blackfong/pyproject.toml`: editable install metadata for the `blackfong` command.
 - `opt/blackfong/requirements-obeos-linux.txt`: lean first-boot VM dependencies.
+- `etc/xdg/autostart/obeos-workspace.desktop`: starts the Blackfong Workspace in DEsk sessions only.
+- `usr/share/applications/blackfong-workspace.desktop`: lists the Blackfong Workspace in DEsk's application book.
 - `usr/share/applications/obeos-return-to-tui.desktop`: KDE launcher for returning session authority to the TUI home.
 - `remaster/build-kubuntu-remaster.sh`: remaster script scaffold for a Kubuntu 24.04 ISO.
 
@@ -1362,6 +1366,30 @@ Surface hierarchy for this bundle:
 ExecStart=
 ExecStart=-/sbin/agetty --autologin obeos --noclear %I $TERM
 Type=idle
+"""
+
+    def _desk_workspace_autostart(self) -> str:
+        """Launch Blackfong Workspace when the user logs into DEsk."""
+        return """[Desktop Entry]
+Type=Application
+Name=Blackfong Workspace
+Comment=Start the O.B.E.O.S. operator workspace in the DEsk session
+Exec=/usr/local/bin/blackfong desktop workspace
+TryExec=/usr/local/bin/blackfong
+OnlyShowIn=DEsk;
+X-GNOME-Autostart-enabled=true
+"""
+
+    def _desk_workspace_application(self) -> str:
+        return """[Desktop Entry]
+Type=Application
+Name=Blackfong Workspace
+Comment=Open the O.B.E.O.S. operator workspace
+Exec=/usr/local/bin/blackfong desktop workspace
+TryExec=/usr/local/bin/blackfong
+Icon=applications-system
+Categories=System;
+OnlyShowIn=DEsk;
 """
 
     def _tui_service_unit(self) -> str:
@@ -1473,6 +1501,7 @@ Exec=/opt/obeos/bin/return-to-tui.sh
 Icon=utilities-terminal
 Terminal=true
 Categories=System;
+NotShowIn=DEsk;
 """
 
     def _session_authority_readme(self) -> str:
@@ -1968,6 +1997,8 @@ rsync -a "$BUNDLE_ROOT/opt/daise/" /opt/daise/
 rsync -a "$BUNDLE_ROOT/etc/obeos/" /etc/obeos/
 rsync -a "$BUNDLE_ROOT/etc/systemd/system/" /etc/systemd/system/
 rsync -a "$BUNDLE_ROOT/usr/share/applications/" /usr/share/applications/
+install -d /etc/xdg/autostart
+rsync -a "$BUNDLE_ROOT/etc/xdg/autostart/" /etc/xdg/autostart/
 
 echo "[4/8] Preparing the obeos user"
 PRIMARY_OPERATOR="${SUDO_USER:-}"

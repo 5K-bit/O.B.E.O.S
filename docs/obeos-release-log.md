@@ -17,6 +17,15 @@ Use it to record:
 - Prefer operator-facing language over raw implementation detail.
 - Keep cloud runtime deployment history in `data/deploy-history.log`; do not commit runtime-only secrets or host-specific state here.
 
+## 2026-12-05
+
+### Unreleased — daily-use stabilization candidate
+
+- Blackfong Workspace is the default Windows shell; Earth starts only on request. The first chat message is retained during selected-model warmup and receives one ordinary send attempt even when warmup fails.
+- D.A.I.S.E. uses CPU-only Ollama inference by default on the target ThinkPad after a short same-prompt comparison favored CPU processing. This does not pass full-conversation latency or quality acceptance.
+- Seven attached repositories were fast-forwarded to their confirmed GitHub `main` commits; PYBUS was already current. The exact candidate refs are recorded in `docs/obeos-setpoint-plan.md`. The EarthGlass `App.tsx` polling fix remains local-only.
+- No O.B.E.O.S. release tag was created. Full D.A.I.S.E. conversation acceptance, clean Windows recovery, and Kubuntu installed-disk boot remain open.
+
 ## 2026-08-13
 
 ### Unreleased

@@ -26,12 +26,19 @@ def warm_ollama_model(
     target_model = model or chat_settings.model_for_agent("daise")
     target_keep_alive = keep_alive or chat_settings.fast_keep_alive
     base_url = chat_settings.ollama_url.rstrip("/")
+    options = {"num_predict": 8, "num_ctx": chat_settings.daise_num_ctx}
+    use_daise_runtime = (
+        chat_settings.daise_backend == "ollama"
+        and target_model == chat_settings.model_for_agent("daise")
+    )
+    if use_daise_runtime:
+        options["num_gpu"] = chat_settings.daise_num_gpu
     payload = {
         "model": target_model,
         "messages": [{"role": "user", "content": "ping"}],
         "stream": False,
         "keep_alive": target_keep_alive,
-        "options": {"num_predict": 8, "num_ctx": chat_settings.daise_num_ctx},
+        "options": options,
     }
     started = time.perf_counter()
     try:
@@ -47,6 +54,7 @@ def warm_ollama_model(
             "model": target_model,
             "elapsed_ms": elapsed_ms,
             "keep_alive": target_keep_alive,
+            "num_gpu": options.get("num_gpu"),
         }
     except RequestCancelled:
         raise

@@ -20,7 +20,9 @@ AUTH = {"Authorization": "Bearer test-token", "Origin": ORIGIN}
 
 @pytest.fixture
 def client(tmp_path):
-    engine = SpatialEngine(tmp_path / "data")
+    # This module tests local HTTP/auth/session routing, not public source
+    # acquisition. Keep the engine inert so teardown never waits on providers.
+    engine = SpatialEngine(tmp_path / "data", feeds=[])
     control = EarthControl(engine, tmp_path / "scene.sqlite3")
     app = create_app(
         engine, control, CredentialBroker(tmp_path / "keys.json"),
@@ -32,9 +34,7 @@ def client(tmp_path):
     engine.stop()
 
 
-def test_creating_the_app_does_not_import_the_chat_stack(client, tmp_path):
-    _, app = client
-    assert getattr(app.state, "operator_chat", None) is None
+def test_creating_the_app_does_not_import_the_chat_stack(tmp_path):
     # Checked in a clean interpreter, because any earlier test that actually sends
     # a message imports the module for the rest of the session. conversation_memory
     # builds a ConversationMemoryService at module scope, so finding it in a fresh
@@ -43,6 +43,7 @@ def test_creating_the_app_does_not_import_the_chat_stack(client, tmp_path):
     probe = (
         "import sys;"
         "from pathlib import Path;"
+        "sys.path.insert(0, str(Path.cwd() / 'EarthGlass'));"
         "from earthglass.spatial.engine import SpatialEngine;"
         "from blackfong_ecosystem.earth.control import EarthControl;"
         "from blackfong_ecosystem.earth.credentials import CredentialBroker;"

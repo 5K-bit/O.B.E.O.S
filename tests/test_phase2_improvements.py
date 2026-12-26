@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -53,6 +54,43 @@ def test_operator_session_can_start_fresh_local_without_rewriting_shared(tmp_pat
     assert local["scope"] == "local"
     assert local["session_id"] != shared_session_id
     assert get_shared_session_id() == shared_session_id
+
+
+def test_operator_chat_with_detached_session_does_not_link_shared_surface(tmp_path, monkeypatch):
+    from blackfong_ecosystem import operator_chat, operator_session
+    from blackfong_ecosystem.operator_chat import OperatorChatService
+
+    session_file = tmp_path / "operator_session.json"
+    monkeypatch.setattr(operator_session, "SESSION_FILE", session_file)
+    shared = operator_session.reset_operator_session()
+    before = json.loads(session_file.read_text(encoding="utf-8"))
+    monkeypatch.setattr(operator_chat, "session_turn", lambda _session_id: nullcontext())
+
+    class Memory:
+        @staticmethod
+        def create_correlation_id():
+            return "request-1"
+
+        @staticmethod
+        def get_session_messages(_session_id, *, limit):
+            return []
+
+    class Orchestrator:
+        @staticmethod
+        def process_input(_text, _modality, *, context):
+            return {"response": "Hello.", "provider": "test", "model": "stub"}
+
+    payload = OperatorChatService(memory_service=Memory(), orchestrator=Orchestrator()).send_message(
+        message="hi",
+        session_id="detached-acceptance-session",
+        include_messages=False,
+        include_trace=False,
+    )
+
+    after = json.loads(session_file.read_text(encoding="utf-8"))
+    assert payload["session_id"] == "detached-acceptance-session"
+    assert after["session_id"] == shared["session_id"] == before["session_id"]
+    assert after["linked_surfaces"] == before["linked_surfaces"]
 
 
 def test_normalize_renderer_inputs():

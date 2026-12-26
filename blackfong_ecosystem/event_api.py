@@ -9,7 +9,7 @@ OBEOS components should publish Event Contract v1 envelopes to /events/v1/publis
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from flask import Flask, jsonify, request
 
@@ -27,15 +27,28 @@ event_v1_ingestor = EventV1Ingestor(event_store=event_store, event_queue=event_q
 registry = get_registry()
 
 
-def create_app() -> Flask:
+def create_app(
+    *,
+    store: Optional[EventStore] = None,
+    queue: Optional[EventQueue] = None,
+) -> Flask:
     """Create and configure the event API."""
+    active_store = store or event_store
+    active_queue = queue or event_queue
+    active_ingestor = (
+        event_v1_ingestor
+        if store is None and queue is None
+        else EventV1Ingestor(event_store=active_store, event_queue=active_queue)
+    )
     app = Flask(__name__)
-    event_store.init_db()
-    event_queue.init_db()
-    event_v1_ingestor.start_delivery()
+    active_store.init_db()
+    active_queue.init_db()
+    active_ingestor.start_delivery()
     import atexit
-    atexit.register(event_v1_ingestor.stop_delivery)
-    app.extensions["event_delivery"] = event_v1_ingestor
+    atexit.register(active_ingestor.stop_delivery)
+    app.extensions["event_delivery"] = active_ingestor
+    app.extensions["event_store"] = active_store
+    app.extensions["event_queue"] = active_queue
     app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 
     @app.route("/health", methods=["GET"])
@@ -44,8 +57,8 @@ def create_app() -> Flask:
             "status": "healthy",
             "service": "blackfong_control_plane",
             "event_contract": "1.0",
-            "delivery_error": event_v1_ingestor.delivery_error,
-            "outbox": event_v1_ingestor._outbox.status() if event_v1_ingestor._outbox else {},
+            "delivery_error": active_ingestor.delivery_error,
+            "outbox": active_ingestor._outbox.status() if active_ingestor._outbox else {},
         })
 
     @app.route("/events/v1/publish", methods=["POST"])
@@ -54,7 +67,7 @@ def create_app() -> Flask:
         try:
             data = request.get_json() or {}
             envelope = EventEnvelope.from_dict(data)
-            ingested = event_v1_ingestor.ingest(envelope)
+            ingested = active_ingestor.ingest(envelope)
             return jsonify({"success": True, **ingested.to_dict()}), 201
         except (KeyError, TypeError, ValueError) as exc:
             return jsonify({"success": False, "contract_version": "1.0", "error": str(exc)}), 400
@@ -86,8 +99,8 @@ def create_app() -> Flask:
                 request_id=request_id,
                 tags=tags,
             )
-            event_store.add_event(event)
-            queue_id = event_queue.enqueue(event.id)
+            active_store.add_event(event)
+            queue_id = active_queue.enqueue(event.id)
             return jsonify({
                 "success": True,
                 "event_id": event.id,
@@ -106,7 +119,7 @@ def create_app() -> Flask:
             limit = int(request.args.get("limit", 100))
             session_id = request.args.get("session_id")
             correlation_id = request.args.get("correlation_id")
-            events = event_store.list_events(source=source, type=event_type, limit=limit)
+            events = active_store.list_events(source=source, type=event_type, limit=limit)
             if session_id or correlation_id:
                 filtered = []
                 for event in events:
@@ -127,7 +140,7 @@ def create_app() -> Flask:
     @app.route("/events/<event_id>", methods=["GET"])
     def get_event(event_id: str) -> tuple[Dict[str, Any], int]:
         try:
-            event = event_store.get_event_by_id(event_id)
+            event = active_store.get_event_by_id(event_id)
             if event:
                 return jsonify({"success": True, "event": event.to_dict()}), 200
             return jsonify({"success": False, "error": f"Event {event_id} not found"}), 404
@@ -172,7 +185,7 @@ def create_app() -> Flask:
     @app.route("/events/queue/<event_id>/status", methods=["GET"])
     def get_queue_status(event_id: str) -> tuple[Dict[str, Any], int]:
         try:
-            status = event_queue.get_status(event_id)
+            status = active_queue.get_status(event_id)
             if status:
                 return jsonify({"success": True, "event_id": event_id, "status": status}), 200
             return jsonify({"success": False, "error": f"No queue entry for event {event_id}"}), 404

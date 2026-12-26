@@ -431,7 +431,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             recent_event_limit = min(recent_event_limit, 2)
             prompt_budget_tokens = prompt_budget_tokens or chat_settings.fast_prompt_budget_tokens
         elif resolved_retrieval_profile in {"standard", "architecture"}:
-            transcript_limit = min(transcript_limit, 10)
+            transcript_limit = min(
+                transcript_limit,
+                6 if resolved_retrieval_profile == "standard" else 10,
+            )
             memory_limit = min(memory_limit, chat_settings.standard_global_memory_limit)
             summary_limit = min(summary_limit, 3)
             recent_event_limit = min(recent_event_limit, 4)

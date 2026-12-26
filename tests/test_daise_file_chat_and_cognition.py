@@ -70,7 +70,7 @@ def test_dashboard_and_tui_share_machine_read_map_scope_state(tmp_path: Path):
         file_scope_service=scope_service; memory_service=memory
         def get_voice_loop_status(self): return {"active":False,"message":"Voice loop unavailable"}
     dashboard=WebDashboard(host="127.0.0.1",port=8099,memory_service=memory,orchestrator_instance=StubOrchestrator()); client=dashboard.app.test_client()
-    roots_before=client.get("/api/files/roots").get_json(); approve=client.post("/api/files/roots",json={"path":str(approved_root)}).get_json(); mapped=client.get(f"/api/files/map?path={approved_root}").get_json(); read=client.get(f"/api/files/read?path={approved_file}").get_json(); summary=client.get("/api/operator/summary").get_json()
+    roots_before=client.get("/api/files/roots").get_json(); approve=client.post("/api/files/roots",json={"path":str(approved_root)}).get_json(); mapped=client.get("/api/files/map", query_string={"path":str(approved_root)}).get_json(); read=client.get("/api/files/read", query_string={"path":str(approved_file)}).get_json(); summary=client.get("/api/operator/summary").get_json()
     assert str(workspace.resolve()) in roots_before["governed_roots"]; assert approve["success"] is True; assert mapped["success"] is True
     assert any(child["name"]=="notes.txt" for child in mapped["entry"]["children"]); assert read["success"] is True; assert "mapped note" in read["content"]; assert str(approved_root.resolve()) in summary["files"]["approved_roots"]
     app=BlackcomputerTUIApp(); app._orchestrator=StubOrchestrator(); app._orchestrator_loaded=True

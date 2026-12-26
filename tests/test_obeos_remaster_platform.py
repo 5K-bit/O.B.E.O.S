@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 from click.testing import CliRunner
 
@@ -308,7 +311,7 @@ def test_vm_acceptance_blocks_until_activate_home_stage_is_run(tmp_path: Path):
     assert any("blackfong obeos activate-home" in action for action in actions)
 
 
-def test_cli_exposes_desktop_and_obeos_contract_commands():
+def test_cli_exposes_desktop_and_obeos_contract_commands(tmp_path: Path):
     runner = CliRunner()
 
     installer_status = runner.invoke(cli, ["install-plan", "status"])
@@ -325,10 +328,23 @@ def test_cli_exposes_desktop_and_obeos_contract_commands():
     docker_logs = runner.invoke(cli, ["docker", "logs", "--dry-run"])
     verify_bundle = runner.invoke(cli, ["verify", "bundle"])
     verify_evidence = runner.invoke(cli, ["verify", "evidence", "--profile", "amd64-pc"])
-    verify_shotset = runner.invoke(
-        cli,
-        ["verify", "shotset", "--output-dir", str(Path.cwd() / "data" / "test-shotset")],
-        env={"BLACKFONG_SHOTSET_PLATFORM": "offscreen"},
+    shotset_env = os.environ.copy()
+    shotset_env["BLACKFONG_SHOTSET_PLATFORM"] = "offscreen"
+    verify_shotset = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "blackfong_ecosystem.cli",
+            "verify",
+            "shotset",
+            "--output-dir",
+            str(tmp_path / "test-shotset"),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env=shotset_env,
+        capture_output=True,
+        text=True,
+        timeout=180,
     )
 
     assert installer_status.exit_code == 0
@@ -360,8 +376,8 @@ def test_cli_exposes_desktop_and_obeos_contract_commands():
     assert '"mode": "bundle"' in verify_bundle.output
     assert verify_evidence.exit_code == 0
     assert '"mode": "release_evidence"' in verify_evidence.output
-    assert verify_shotset.exit_code == 0
-    assert '"mode": "shotset"' in verify_shotset.output
+    assert verify_shotset.returncode == 0, verify_shotset.stdout + verify_shotset.stderr
+    assert '"mode": "shotset"' in verify_shotset.stdout
 
 
 def test_tui_boot_home_contract_and_commands_are_available():
@@ -467,3 +483,22 @@ def test_docker_stack_service_plans_commands_from_workspace_root(tmp_path: Path)
     assert down["action"] == "down"
     assert logs["action"] == "logs"
     assert logs["command_line"][-2:] == ["25", "blackfong-hud"]
+
+
+def test_docker_stack_lists_host_containers_outside_compose_project(tmp_path: Path, monkeypatch):
+    service = DockerStackService(workspace_root=tmp_path)
+    raw = "\n".join(
+        [
+            '{"ID":"aaa111bbb222ccc","Names":"sentinel-kali","Image":"kali","State":"exited","Status":"Exited (255)","Ports":"","Labels":""}',
+            '{"ID":"ddd444","Names":"earthglass-web-1","Image":"earthglass-web","State":"running","Status":"Up 2 hours","Ports":"127.0.0.1:8080->80/tcp","Labels":"com.docker.compose.project=earthglass,x=y"}',
+        ]
+    )
+    monkeypatch.setattr("blackfong_ecosystem.docker_stack.shutil.which", lambda _: "docker")
+    monkeypatch.setattr(service, "_capture", lambda command: raw)
+
+    result = service.host_containers()
+
+    assert result["counts"] == {"total": 2, "running": 1}
+    assert result["containers"][0]["name"] == "earthglass-web-1"
+    assert result["containers"][0]["compose_project"] == "earthglass"
+    assert result["containers"][1]["id"] == "aaa111bbb222"

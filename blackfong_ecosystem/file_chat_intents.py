@@ -114,7 +114,7 @@ def _looks_like_map_request(lower: str) -> bool:
 
 
 def _looks_like_read_request(lower: str) -> bool:
-    return any(token in lower for token in ("read", "show", "open", "display")) and "proposal" not in lower
+    return bool(re.search(r"\b(?:read|show|open|display)\b", lower)) and "proposal" not in lower
 
 
 def _looks_like_propose_request(lower: str) -> bool:
