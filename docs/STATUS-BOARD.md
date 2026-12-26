@@ -37,7 +37,7 @@ not, it goes in the parking lot.
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
 | Backups | `Documents/Projects 2026/obeos-wip-backups/` |
 | Issue #17 BES-1 validation backlog | Open |
-| **D.A.I.S.E. daily chat** | **On `feat/pass2-daise-latency` (PR #21), not live yet.** `llama3.2:3b` on BLACKFONG. Ordinary chat starts in 2–5 s and answers from the board or documents in 5–11 s (was 14–72 s, 2 of 5 turns finishing). She now recommends real work from this board. The small model still gets details wrong |
+| **D.A.I.S.E. daily chat** | **On `feat/pass2-daise-latency` (PR #21), not live yet.** `llama3.2:3b` on BLACKFONG. Ordinary chat started in 2–5 s and answers from the board or documents in 5–11 s; with learned memory added, 5–12 s in a short test, so re-measure once live (was 14–72 s, 2 of 5 turns finishing). She now recommends real work from this board. The small model still gets details wrong |
 
 ## Open threads, in priority order
 
