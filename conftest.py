@@ -48,6 +48,14 @@ def _no_live_project_docs(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _no_background_learning(monkeypatch):
+    """Keep a slow test's finished turn from calling the real model two minutes later."""
+    from blackfong_ecosystem.memory_learning import MemoryLearner
+
+    monkeypatch.setattr(MemoryLearner, "enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_desktop(monkeypatch):
     """Report a launch without opening a desktop shell that would outlive the test run."""
     from types import SimpleNamespace

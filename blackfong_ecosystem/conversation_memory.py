@@ -22,6 +22,7 @@ from .storage import ChromaVectorStore, EventStore, NullVectorStore, VectorStore
 CHAT_EVENT_TYPES = {"agent_query", "agent_response"}
 MEMORY_EVENT_TYPES = {"session_summary", "knowledge_ingested"}
 from .memory_persistence import MemoryPersistence, WORKFLOW_EVENT_TYPES
+from .memory_learning import LearnedMemory, MemoryLearner, describe
 from .memory_retrieval import SemanticRetrieval, subject_words
 
 
@@ -98,6 +99,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         self._provenance_service: Any = None
         self._derived_memory_bootstrapped = False
         self._derived_memory_signatures: Optional[set[tuple[str, str]]] = None
+        self.learned = LearnedMemory(self.event_store)
+        self.learner = MemoryLearner(self, learned=self.learned)
 
     @staticmethod
     def create_session_id() -> str:
@@ -487,6 +490,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 retrieval_profile=resolved_retrieval_profile,
                 analysis_mode=analysis_mode,
             )
+        learned_memories = self.learned.recall(query)
         operator_profile = self.operator_profile_snapshot(
             session_id=session_id,
             global_memories=global_memories,
@@ -571,6 +575,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             global_memories=global_memories,
             recent_events=recent_events,
             knowledge_context=semantic_bundle["context"],
+            learned_memories=learned_memories,
             operator_profile=operator_profile,
             grounded_conversation_answer=grounded_conversation_answer,
             transcript_window=transcript_limit,
@@ -618,6 +623,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             "session_messages": session_messages[-transcript_limit:],
             "session_summaries": session_summaries,
             "global_memories": global_memories,
+            "learned_memories": learned_memories,
             "recent_events": recent_events,
             "knowledge_hits": semantic_bundle["hits"],
             "knowledge_context": semantic_bundle["context"],
@@ -5408,6 +5414,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         global_memories: List[Dict[str, Any]],
         recent_events: List[Dict[str, Any]],
         knowledge_context: str,
+        learned_memories: Sequence[Dict[str, Any]] = (),
         operator_profile: Optional[Dict[str, Any]] = None,
         grounded_conversation_answer: Optional[Dict[str, Any]] = None,
         transcript_window: int,
@@ -5417,6 +5424,11 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
     ) -> str:
         standard_like = prompt_mode == "standard" and retrieval_profile in {"standard", "architecture"}
         sections: List[str] = [f"Retrieval profile: {agent_name} ({prompt_mode}, {retrieval_profile})"]
+        if learned_memories:
+            sections.append(
+                "Operator's own statements:\n(What they told you earlier. \"I\" and \"my\" mean the operator.)\n"
+                + "\n".join(f"- {describe(memory)}" for memory in learned_memories)
+            )
         if knowledge_context:
             context_text = knowledge_context
             if standard_like and len(context_text) > 900:

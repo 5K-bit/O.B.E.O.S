@@ -42,7 +42,7 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 QUICK_TRANSCRIPT_FLOOR = 6
 
 _PROMPT_CONTEXT_SECTION = re.compile(
-    r"^(?P<title>Retrieval profile|Bounded retrieval context|Operator profile|"
+    r"^(?P<title>Retrieval profile|Operator's own statements|Bounded retrieval context|Operator profile|"
     r"Conversational stance|Conversation continuity|Specialist continuity|"
     r"Session summaries|Relevant global memory|Recent ecosystem events):"
 )
@@ -53,6 +53,26 @@ _REPEATED_NAME_LINE = re.compile(
     r'^- (?:Preferred operator name: .*|Address the operator naturally as .*|\[operator_fact\] The operator asked to be called .*'
     r'|Grounded facts:(?: you asked me to call you "[^"]*";?)+)$'
 )
+
+
+def _without_echoes(prompt_context: str, user_input: str) -> str:
+    """Drop "shared focus" and "active work" lines that only repeat the message being answered.
+
+    A small model reads its own question back as background and talks about it instead of replying."""
+    def words(text: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+    asked = words(user_input)
+    kept = []
+    for line in prompt_context.splitlines():
+        label, _, value = line.partition(": ")
+        if label in {"- Active work", "- Current shared focus", "- Ongoing thread"}:
+            topics = [topic for topic in value.split("; ") if words(topic) and words(topic) not in asked]
+            if not topics:
+                continue
+            line = f"{label}: {'; '.join(topics)}"
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def _reply_char_budget(context: Optional[Dict[str, Any]]) -> int:
@@ -1100,6 +1120,7 @@ class JARVISAgent(Agent):
             str(message.get("role") or "") == "assistant" and str(message.get("text") or "").strip()
             for message in transcript_messages
         )
+        prompt_context = _without_echoes(prompt_context, user_input)
         if has_history:
             prompt_context = re.sub(r"(?m)^- Last stable assistant context:.*\n?", "", prompt_context)
             prompt_context = re.sub(r"(?m)^Conversation continuity:\n(?=\n|\Z)", "", prompt_context)
@@ -1131,8 +1152,10 @@ class JARVISAgent(Agent):
             omitted_prompt_sections.update(
                 {"Relevant global memory", "Session summaries", "Bounded retrieval context"}
             )
-        if any(str(hit.get("id") or "").startswith("project-doc:") for hit in memory_context.get("knowledge_hits") or []):
-            # The project's own document answers this; older chat topics only dilute it.
+        if memory_context.get("learned_memories") or any(
+            str(hit.get("id") or "").startswith("project-doc:") for hit in memory_context.get("knowledge_hits") or []
+        ):
+            # The operator's own words or the project's document answer this; older topics only dilute them.
             omitted_prompt_sections.update(
                 {"Relevant global memory", "Session summaries", "Conversational stance", "Conversation continuity"}
             )

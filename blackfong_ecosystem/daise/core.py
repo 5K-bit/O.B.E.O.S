@@ -18,6 +18,8 @@ from ..file_scope_service import FileScopeService
 from ..file_workflow import FileWorkflowService
 from ..identity_semantics import identity_registry
 from ..memory_chamber import MemoryChamberService
+from ..memory_learning import describe
+from ..memory_retrieval import subject_words
 from ..model_routing import (
     allows_multi_agent,
     detect_intent,
@@ -53,6 +55,16 @@ def _names_work(topic: str) -> bool:
     return not _QUESTION_OR_CHATTER.search(topic.strip())
 
 
+_ADDRESS = r"^(?:(?:hey|ok|okay|please|daise|d\.a\.i\.s\.e\.?)[,\s]+)*"
+_REMEMBER = re.compile(
+    _ADDRESS + r"remember(?: that| this)?[:,]?\s+(?!when\b|me\b|to\b|the time\b)(?P<what>(?:\S+\s+){2,}[^?]+)$", re.IGNORECASE
+)
+_FORGET = re.compile(
+    _ADDRESS + r"forget(?: that| about| what i (?:said|told you) about)*\s+(?P<what>[^?]{3,})$", re.IGNORECASE
+)
+_ABOUT_ME = re.compile(
+    _ADDRESS + r"what (?:do|have) you (?:know|remember|learned?)(?: so far)? about me\b", re.IGNORECASE
+)
 _ASKS_WHY = re.compile(r"^(?:but |and |ok |okay )?(?:why|how come)(?: (?:that|this|it|is|one|first|so|thing|the)){0,4}$")
 _THINK_FOR_YOURSELF = (
     "Nothing is recorded about this, so think it through yourself: suggest one concrete step for O.B.E.O.S., "
@@ -2134,6 +2146,15 @@ class DAISE(ReportOrchestration):
                 "observation": {"preferred_name": operator_profile.get("preferred_name")},
             }
 
+        memory_command = self._memory_command(user_input, session_id=session_id)
+        if memory_command:
+            return {
+                "kind": "memory_command",
+                "source": "obeos_learned_memory",
+                "response": memory_command,
+                "observation": {"preferred_name": operator_profile.get("preferred_name")},
+            }
+
         if self._matches_greeting_truth(normalized_compact):
             greeting = self._build_grounded_greeting(
                 normalized_compact=normalized_compact,
@@ -3014,6 +3035,34 @@ class DAISE(ReportOrchestration):
         else:
             response += " That is how I can carry forward your preferences and recent work."
         return response
+
+    def _memory_command(self, user_input: str, *, session_id: Optional[str]) -> str:
+        """Carry out "remember that ...", "forget ..." and "what do you know about me", and say what was done."""
+        text = " ".join(str(user_input or "").split())
+        learned = self.conversation_memory.learned
+        remember = _REMEMBER.match(text)
+        if remember:
+            quote = remember.group("what").strip()
+            learned.remember(quote, session_id=session_id or "")
+            return f'Done just now, so confirm it to the operator: you saved "{quote}" to long-term memory.'
+        forget = _FORGET.match(text)
+        if forget:
+            if not subject_words(forget.group("what")):
+                return ""
+            quotes = learned.forget(forget.group("what"))
+            if not quotes:
+                return "Tell the operator: nothing about that was in long-term memory, and you will not learn it."
+            return (
+                "Done just now, so confirm it to the operator: you deleted "
+                + "; ".join(f'"{quote}"' for quote in quotes) + " from long-term memory."
+            )
+        if _ABOUT_ME.match(text):
+            memories = learned.all()
+            if memories:
+                shown = "; ".join(describe(memory) for memory in memories[:6])
+                more = f" There are {len(memories) - 6} more." if len(memories) > 6 else ""
+                return f"What the operator has told you, newest first: {shown}.{more}"
+        return ""
 
     def _next_step_reason(self, normalized_compact: str, *, session_id: Optional[str]) -> str:
         """The board's reason, when "why that one" follows a next-step answer. Without it a small model invents one."""

@@ -5,7 +5,7 @@ comes next. Update it at the end of each pass. **D.A.I.S.E. reads this file live
 her to know. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-26 (PR #20 and draft PR #21 waiting to merge; roadmap for Pass 3 on)._
+_Last reviewed: 2026-12-26 (PR #20 merged; PR #21 holds Pass 2, the glasses work and the start of Pass 3)._
 
 ---
 
@@ -28,7 +28,7 @@ not, it goes in the parking lot.
 | Area | State |
 |---|---|
 | Canonical checkout | `Documents/Projects 2026/O.B.E.O.S (official …)`, branch `stabilize/pass1-setpoint` |
-| Setpoint + Frame follow-up work | **PR #20 open**: 6 commits on `stabilize/pass1-setpoint`, rebased on #18. Full suite on BLACKFONG **894 passed, 1 skipped** (2026-12-20) |
+| Setpoint + Frame follow-up work | **Merged** 2026-12-26 (PR #20) |
 | Parked for Pass 2 | Short-follow-up context experiment (skipped memories/continuity for "what do you mean by that?"). It broke 14 tests and dropped all continuity, so it was reverted. Kept as `obeos-wip-backups/pass2-experiment-short-followup-context.patch` |
 | Git identity | The repo-local `Codex <codex@local>` override is removed. Commits now use `5K` |
 | Hub exposure | **Live since 2026-12-25.** One hub on **127.0.0.1:8088**; Tailscale `:8443` forwards to it (200), and the LAN address refuses connections. The **LegionHUD** scheduled task owns the hub (`Documents/Codex/2026-09-07/ar/outputs/local-services/supervise.ps1`, backup `.bak-2026-12-25-lan8080`). A Legion kiosk must now use the Tailscale URL |
@@ -41,10 +41,10 @@ not, it goes in the parking lot.
 
 ## Open threads, in priority order
 
-1. **Merge Pass 1 (PR #20), then Pass 2 (PR #21).** She stays slow in daily use until both are live.
-   The uncommitted glasses edits must be combined with Pass 2.
-2. **Make D.A.I.S.E.'s memory actually learn (Pass 3).** Today four text patterns decide what she keeps, and most of
-   her 114 saved work items are chatter such as "Time is it".
+1. **Merge PR #21 and put it live.** It holds Pass 2, the glasses work and the first part of Pass 3. She stays slow
+   and forgetful in daily use until the live checkout runs it.
+2. **Clear the junk out of her old memory (Pass 3).** About 100 saved "projects" are chatter such as "Time is it", and
+   the index holds test entries and library files. Needs the operator's OK.
 3. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
    folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
 4. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
@@ -101,8 +101,8 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
   went into every prompt, and `localhost` cost 2 s per request. All three are fixed.
 - Tests wrote into the real event log and index from August to 2026-12-20. "Call me Five" was test data. Tests
   now use a throwaway data root (`BLACKFONG_DATA_ROOT`) and cannot open a real desktop.
-- Merging: the Brilliant Frame session has uncommitted edits to `daise_identity.py`, `jarvis_agent.py`,
-  `config.py` and `frame_bridge.py`. Keep this branch's `chat_system_prompt` and its `_warm_up`/`_prime_model`.
+- The glasses edits from the live checkout are combined into this branch. The originals are still uncommitted there,
+  with a copy in `obeos-wip-backups/glasses-edits-2026-12-26.patch`.
 
 **Added 2026-12-26**
 - `project_docs.py` reads this board, the README and `docs/*.md` when a question needs them. Next-step questions use
@@ -122,15 +122,19 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
 
 ### Pass 3: She knows, and she learns
 The model itself never changes from being used. What grows is her memory, so that is what has to work.
-1. **Learn from conversation.** When a conversation goes quiet, have the model pull out facts, decisions, preferences
-   and open work, each linked to the turn it came from. This replaces the four text patterns. Newer statements win.
+1. **Learn from conversation. Built 2026-12-26** (`memory_learning.py`). Two minutes after a chat goes quiet, the local
+   model labels each new statement as worth keeping or not. She keeps the operator's exact words with the date, and a
+   newer statement replaces an older one on the same subject. Questions are skipped, and so is anything that looks like
+   a password or card number. "Remember that ...", "forget about ..." and "what do you know about me" work now.
+   Learning starts with the first chat after it goes live, not with old history. The four old text patterns still run
+   and should be retired with step 2. Recall matches words and keywords, so an unusual phrasing can miss.
 2. **Clean what is there.** Retire the chatter saved as "work", the test entries and the library files in the index
    (needs the operator's OK; back up first).
 3. **Remember past conversations.** "What did we decide about the hub last week?" finds it by topic and date, from
    any surface.
 4. **Know the system.** One map of every component from `obeos_ecosystem.toml`, plus the chosen project folders,
    read-only and refreshed when files change. Keys, tokens and personal folders stay out unless added by name.
-5. **Show and correct it.** "What do you know about me?" lists it. "Forget that" and "that's wrong" work.
+5. **Show and correct it.** A page that lists what she remembers, with delete and edit. (Chat commands work already.)
 6. **Choose her brain.** Compare `llama3.2:3b` with a larger local model on the same questions, and make the model an
    explicit setting. A hosted model is a separate decision, because conversations would leave this computer.
 **Done when:** you tell her something once, and days later, from a new conversation, she uses it correctly without

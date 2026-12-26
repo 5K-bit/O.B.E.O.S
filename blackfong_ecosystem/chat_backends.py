@@ -40,6 +40,22 @@ def fold_turn_notes(messages: Sequence[Dict[str, str]]) -> list[Dict[str, str]]:
     return [*kept, final]
 
 
+# The conversation most recently read ahead of time: (base URL, request).
+_last_prime: Optional[tuple[str, Dict[str, Any]]] = None
+
+
+def repeat_last_prime() -> None:
+    """Read the latest conversation (again), after something else has used the model."""
+    if _last_prime is None:
+        return
+    base_url, payload = _last_prime
+    try:
+        with client_for(base_url, timeout=httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=2.0)) as client:
+            client.post(f"{base_url}/api/chat", json=payload)
+    except Exception:
+        pass
+
+
 def is_chain_retry_error(exc: Exception) -> bool:
     """True when the routing layer should try the next model in the chain."""
     if isinstance(exc, ChatBackendError):
@@ -369,14 +385,9 @@ class OllamaChatBackend(BaseChatBackend):
             "options": payload_options,
         }
 
-        def run() -> None:
-            try:
-                with client_for(self.base_url, timeout=httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=2.0)) as client:
-                    client.post(f"{self.base_url}/api/chat", json=payload)
-            except Exception:
-                pass
-
-        thread = threading.Thread(target=run, name="ollama-prime", daemon=True)
+        global _last_prime
+        _last_prime = (self.base_url, payload)
+        thread = threading.Thread(target=repeat_last_prime, name="ollama-prime", daemon=True)
         thread.start()
         return thread
 
