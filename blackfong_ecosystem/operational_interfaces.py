@@ -13,7 +13,7 @@ import base64
 import contextlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from flask import Flask, Response, jsonify, render_template_string, request, send_from_directory, stream_with_context
 
@@ -55,6 +55,7 @@ from blackfong_ecosystem.device_registry import (
 )
 from blackfong_ecosystem.file_scope_service import FileScopeService
 from blackfong_ecosystem.file_workflow import FileWorkflowService
+from blackfong_ecosystem.hub_port import refuse_shared_port
 from blackfong_ecosystem.identity_semantics import identity_registry
 from blackfong_ecosystem.memory_lifecycle_management import memory_lifecycle_manager
 from blackfong_ecosystem.notification_service import NotificationService
@@ -2926,7 +2927,10 @@ class WebDashboard:
             category=str(alert.get("type") or "alert"),
         )
 
-    def start_dashboard(self, *, open_browser: Optional[bool] = None) -> None:
+    def start_dashboard(
+        self, *, open_browser: Optional[bool] = None, before_serving: Optional[Callable[[], None]] = None
+    ) -> None:
+        refuse_shared_port()
         self.update_active = True
         self.update_thread = threading.Thread(target=self._metrics_update_loop, daemon=True)
         self.update_thread.start()
@@ -2935,6 +2939,8 @@ class WebDashboard:
         should_open = hud_settings.open_browser if open_browser is None else open_browser
         if should_open:
             threading.Timer(0.7, lambda: webbrowser.open(f"http://{self.host}:{self.port}/")).start()
+        if before_serving is not None:
+            before_serving()
         if HAS_SOCKETIO and self.socketio:
             self.socketio.run(self.app, host=self.host, port=self.port, debug=False, allow_unsafe_werkzeug=True)
         else:
