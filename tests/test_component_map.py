@@ -81,6 +81,7 @@ def test_an_answer_holds_only_the_lines_the_question_needs(harbour):
     }
     assert "7001" not in text["what"] and "lamplighter serve" not in text["what"]
     assert "lamplighter serve" in text["start"] and "needs the operator's approval" in text["start"]
+    assert "7001" not in text["start"] and "Never relights in fog" not in text["start"]
     assert "7001" in text["port"] and "lamplighter serve" not in text["port"]
     assert text["approval"].startswith("Does it need the operator's approval? Yes.")
     assert "Never relights in fog" in text["approval"]
@@ -111,8 +112,10 @@ def test_ordinary_questions_get_nothing_from_the_map(harbour, question):
 
 def test_the_whole_list_separates_built_from_planned(harbour):
     text = harbour.find("list all the projects in O.B.E.O.S.")["text"]
-    assert "Built: LampLighter" in text and "nothing to run yet: foghorn" in text and "the pier" in text
-    assert harbour.find("which of our projects are only planned?")["text"] == text
+    assert "Built: LampLighter" in text and "nothing to run yet: foghorn" in text and "the pier" not in text
+    assert "the pier" in harbour.find("list all the projects and parts in O.B.E.O.S.")["text"]
+    planned = harbour.find("which of our projects are only planned?")["text"]
+    assert "foghorn" in planned and "LampLighter" not in planned
 
 
 def test_a_part_is_found_by_what_it_does(harbour):

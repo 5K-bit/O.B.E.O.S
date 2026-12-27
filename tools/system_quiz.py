@@ -98,6 +98,8 @@ def main() -> int:
     service = OperatorChatService()
 
     def ask(question: str) -> tuple[str, str, float, float]:
+        if live:
+            time.sleep(6)  # she reads the last exchange ahead; a person would be reading her reply
         given.clear()
         started = time.perf_counter()
         first: list[float] = []

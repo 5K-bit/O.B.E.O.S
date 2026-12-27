@@ -75,6 +75,10 @@ def _without_echoes(prompt_context: str, user_input: str) -> str:
     return "\n".join(kept)
 
 
+def _answered_by_the_map(memory_context: Dict[str, Any]) -> bool:
+    return any(str(hit.get("id") or "").startswith("component:") for hit in memory_context.get("knowledge_hits") or [])
+
+
 def _reply_char_budget(context: Optional[Dict[str, Any]]) -> int:
     """Opt-in display budget a device can request (Brilliant Frame sends ~220). 0 means unbounded."""
     try:
@@ -1085,6 +1089,9 @@ class JARVISAgent(Agent):
     def _backend_options(self, context: Dict[str, Any]) -> Dict[str, Any]:
         """Choose bounded backend behavior for fast/standard/deep response modes."""
         options = backend_options_for_context(context, "jarvis")
+        if _answered_by_the_map(context.get("memory_context") or {}):
+            # Recorded facts, not a conversation: at Ollama's default the small model sometimes ignores them.
+            options["temperature"] = 0.2
         budget = _reply_char_budget(context)
         if budget:
             # Opt-in device display budget (e.g. Brilliant Frame lens, ~220 chars). Generating 2048
@@ -1160,7 +1167,8 @@ class JARVISAgent(Agent):
                 {"Relevant global memory", "Session summaries", "Conversational stance", "Conversation continuity"}
             )
             guidance_text = ""
-        if any(str(hit.get("id") or "").startswith("component:") for hit in memory_context.get("knowledge_hits") or []):
+        from_the_map = _answered_by_the_map(memory_context)
+        if from_the_map:
             omitted_prompt_sections.add("Conversational stance")  # advice for broad questions; the map has the answer
         if str((context.get("runtime_truth") or {}).get("kind") or "") == "memory_command":
             omitted_prompt_sections.add("What you remember")  # the command's result already lists them
@@ -1187,7 +1195,9 @@ class JARVISAgent(Agent):
             messages.append(
                 {
                     "role": "system",
-                    "content": f"Conversation memory and ecosystem context:\n{chat_prompt_context}",
+                    # The map's text introduces itself, and every heading takes her time to read.
+                    "content": chat_prompt_context.removeprefix("Bounded retrieval context:\n") if from_the_map
+                    else f"Conversation memory and ecosystem context:\n{chat_prompt_context}",
                 }
             )
         if isinstance(grounded_conversation, dict):
