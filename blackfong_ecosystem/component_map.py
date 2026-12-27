@@ -45,7 +45,7 @@ _ASKS_WHICH = frozenset("which what whats list name show all every many".split()
 # These ask about the work, which the status board answers.
 _ABOUT_THE_WORK = frozenset("working worked work focus priority next should finish finished today".split())
 # Which lines of an entry a question needs. Every extra line is slower to read and easier to get wrong.
-_ASKS_HOW = frozenset("start run open launch use command commands how pair begin".split())
+_ASKS_HOW = frozenset("start started run open launch use command commands how pair begin".split())
 _ASKS_WHERE = frozenset("port address url link where reach connect page website".split())
 _ASKS_PERMISSION = frozenset("approval approve permission allowed need needs safe automatically itself".split())
 _ASKS_ABILITIES = frozenset("can able features feature abilities capabilities offline internet".split())
@@ -265,7 +265,7 @@ class ComponentMap:
         """The entry in plain sentences. Given a question's words, only the lines that question needs."""
         entry = component.entry
         policy = entry.get("launch_policy") or {}
-        asked = set(words or [])
+        asked = {*(words or []), *map(_singular, words or [])}  # "what starts the hub" asks about start
         everything = words is None
         how = everything or bool(asked & _ASKS_HOW)
         permission = how or bool(asked & _ASKS_PERMISSION)
