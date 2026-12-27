@@ -242,6 +242,10 @@ dropping two declared dependencies and adding a hundred unrelated ones.
   timeout (correctly reported `degraded` by `blackfong obeos health`).
   Suspect a lingering background thread; 3000's own output points at an
   `event_delivery` queue.
+  **Update:** 3000 now has `3000 health` (no camera, no background thread),
+  and the manifest health check uses it with a 10s timeout. The root cause of
+  the `status` hang is still unconfirmed: opening a camera device on a host
+  with none can take several seconds, which alone would exceed 5s.
 - **Event spine, Phase 3 (not started)**: two live, non-reconciled write
   paths — `/events/v1/publish` (outbox-backed, canonical) and legacy
   `/events/publish` (`event_api.py:64`, bypasses the outbox). Bigger gap:

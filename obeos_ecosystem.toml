@@ -21,7 +21,7 @@ commands = [
   { name = "watch", command = "3000 watch", cwd = "3000-main", mode = "long_running" }
 ]
 health_checks = [
-  { name = "camera_status", type = "command", command = "3000 status", cwd = "3000-main", timeout_seconds = 5 },
+  { name = "health", type = "command", command = "3000 health", cwd = "3000-main", timeout_seconds = 10 },
   { name = "project_path", type = "path_exists", path = "3000-main/three_thousand" }
 ]
 event_sources = [
