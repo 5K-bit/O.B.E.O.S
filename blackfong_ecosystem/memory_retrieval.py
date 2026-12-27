@@ -10,7 +10,7 @@ from .storage import NullVectorStore
 
 
 # Words that carry a conversation but name nothing to look up.
-_CONVERSATIONAL_WORDS = frozenset(
+CONVERSATIONAL_WORDS = frozenset(
     """
     a about again all also am an and any are as at be been being but by can could day did do does doing
     done for from get give go going good got great had has have hello help her here hey hi him his how i
@@ -29,7 +29,7 @@ _STRONG_RELEVANCE = 0.5
 def subject_words(query: str) -> set[str]:
     """Words in a message that name something the knowledge index could hold."""
     words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019.]", "", str(query or "").lower()))
-    return {word for word in words if len(word) > 2 and word not in _CONVERSATIONAL_WORDS}
+    return {word for word in words if len(word) > 2 and word not in CONVERSATIONAL_WORDS}
 
 
 def is_on_subject(hit: Dict[str, Any], subjects: set[str], hinted_collections: Sequence[str]) -> bool:

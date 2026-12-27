@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -9,12 +11,16 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ..chat_backends import ChatBackendError
 from ..identity_semantics import identity_registry
+from ..memory_learning import NOT_THE_OPERATOR
 from ..model_routing import (
     backend_options_for_context,
     build_routed_chat_backend,
     detect_intent,
     normalize_response_mode,
 )
+from ..spine_recall import about_the_past, is_tool_session
+
+logger = logging.getLogger(__name__)
 
 ModelCallable = Callable[[str, "ReasoningContext"], str]
 ToolCallable = Callable[[str, "ReasoningContext"], Mapping[str, Any]]
@@ -128,6 +134,7 @@ def _normalize_conversation(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _memory_evidence(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
     evidence: list[dict[str, Any]] = []
     for key, limit in (
+        ("learned_memories", 4),
         ("global_memories", 6),
         ("session_summaries", 4),
         ("knowledge_hits", 6),
@@ -149,6 +156,13 @@ def _memory_evidence(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
     if isinstance(graph, Mapping) and graph:
         evidence.append({"kind": "cognition_graph", "value": dict(graph)})
     return evidence
+
+
+def _displaces_recall(user_input: str, truth_kind: str) -> bool:
+    """A question about something said before is answered from memory, not by a template that shares a word."""
+    if not truth_kind or truth_kind in {"memory_command", "memory_progress", "next_step_reason"} or not about_the_past(user_input):
+        return False
+    return truth_kind != "identity" or bool(re.search(r"\b(?:i|me|we)\b", user_input, re.IGNORECASE))
 
 
 def _backend_error_type(backend_meta: Mapping[str, Any]) -> str | None:
@@ -262,6 +276,8 @@ def process_request_v1(
             probed = truth_probe(user_input, session_id=session_id)
             probed_truth = dict(probed) if isinstance(probed, Mapping) else None
         probed_truth_kind = str((probed_truth or {}).get("kind") or "")
+        if _displaces_recall(user_input, probed_truth_kind):
+            probed_truth, probed_truth_kind = None, ""
     except Exception:
         probed_truth = None
         probed_truth_kind = ""
@@ -746,6 +762,16 @@ def process_request_v1(
         )
     except Exception:
         pass
+
+    if (
+        response_success
+        and str(context.get("input_origin") or "") not in NOT_THE_OPERATOR
+        and not is_tool_session(str(session_id))
+    ):
+        try:
+            daise.conversation_memory.maybe_create_session_summary(str(session_id), correlation_id=correlation_id)
+        except Exception:
+            logger.warning("session_summary_failed", exc_info=True)
 
     return {
         "response": response_text,

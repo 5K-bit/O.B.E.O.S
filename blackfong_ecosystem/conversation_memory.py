@@ -8,6 +8,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -22,8 +23,17 @@ from .storage import ChromaVectorStore, EventStore, NullVectorStore, VectorStore
 CHAT_EVENT_TYPES = {"agent_query", "agent_response"}
 MEMORY_EVENT_TYPES = {"session_summary", "knowledge_ingested"}
 from .memory_persistence import MemoryPersistence, WORKFLOW_EVENT_TYPES
-from .memory_learning import LearnedMemory, MemoryLearner, describe
+from .memory_learning import LearnedMemory, MemoryLearner, recollection
 from .memory_retrieval import SemanticRetrieval, subject_words
+from .spine_recall import SpineRecall, about_the_past, date_range, is_tool_session, names_a_subject
+
+# A work label needs a message that states work; most phrases do not.
+_STATES_WORK = re.compile(
+    r"\bworking (?:\w+ ){0,2}on\b|\btrying to\b|\b(?:improv|build|fix|implement|configur|enabl|updat|upgrad|rebuil|test)(?:e|es|ing|ed|t)?\b"
+    r"|\bset(?:ting)? up\b|\bkeeps? failing\b",
+    re.IGNORECASE,
+)
+_ABOUT_THEM = re.compile(r"\b(?:my|mine|me|who am i)\b", re.IGNORECASE)
 
 
 MEMORY_PROFILE_DEFAULTS: Dict[str, Any] = {
@@ -101,6 +111,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         self._derived_memory_signatures: Optional[set[tuple[str, str]]] = None
         self.learned = LearnedMemory(self.event_store)
         self.learner = MemoryLearner(self, learned=self.learned)
+        self.spine = SpineRecall(self.event_store, is_question=self._looks_like_question_topic)
+        self._label_support: Dict[str, bool] = {}
 
     @staticmethod
     def create_session_id() -> str:
@@ -117,8 +129,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         correlation_id: Optional[str] = None,
         force: bool = False,
     ) -> Optional[Event]:
-        messages = self.get_session_messages(session_id, limit=chat_settings.transcript_window * 4)
-        response_count = len([message for message in messages if message["event_type"] == "agent_response"])
+        response_count = self.event_store.count_events(type="agent_response", session_id=session_id)
         if not response_count:
             return None
 
@@ -133,13 +144,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             latest_summary_count = int(existing_summaries[0].payload.get("message_count", 0))
 
         if not force:
-            if response_count < chat_settings.summary_cadence:
-                return None
-            if response_count == latest_summary_count:
-                return None
-            if response_count % chat_settings.summary_cadence != 0:
+            if response_count - latest_summary_count < chat_settings.summary_cadence:
                 return None
 
+        messages = self.get_session_messages(session_id, limit=chat_settings.transcript_window * 4)
         summary_text = self._summarize_messages(messages)
         if not summary_text:
             return None
@@ -151,6 +159,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 "session_id": session_id,
                 "summary": summary_text,
                 "message_count": response_count,
+                "source_event_ids": [message["event_id"] for message in messages if message["role"] == "user"][-3:],
                 "generated_at": time.time(),
             },
             confidence=0.8,
@@ -239,7 +248,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
     ) -> None:
         cleaned = self._clean_grounded_memory_text(text)
         lowered = cleaned.lower()
-        if not cleaned:
+        if not cleaned or is_tool_session(session_id):
             return
         # Greetings, test probes, transport chatter, and fallback diagnostics
         # are conversation history, not durable operator knowledge.
@@ -288,7 +297,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                     "tags": ["operator_fact", "preferred_name"],
                 }
             )
-        for topic in self._extract_work_topics(cleaned):
+        for topic in self._extract_work_topics(cleaned) if _STATES_WORK.search(cleaned) else ():
             derived.append(
                 {
                     "memory_kind": "active_work_item",
@@ -324,10 +333,41 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         finally:
             self._derived_memory_bootstrapped = True
 
+    def _label_is_supported(self, payload: Mapping[str, Any]) -> bool:
+        """Whether the message a work label points to really says so. Many older labels do not."""
+        source_id = str(payload.get("source_event_id") or "")
+        if str(payload.get("memory_kind") or payload.get("memory_type") or "") != "active_work_item" or not source_id:
+            return True
+        if source_id not in self._label_support:
+            source = self.event_store.get_event_by_id(source_id)
+            self._label_support[source_id] = bool(
+                source is not None
+                and not is_tool_session((source.metadata or {}).get("session_id") or "")
+                and _STATES_WORK.search(str(source.payload.get("text") or ""))
+            )
+        return self._label_support[source_id]
+
+    def recall_statements(
+        self, query: str, *, session_messages: Sequence[Mapping[str, Any]] = ()
+    ) -> List[Dict[str, Any]]:
+        """What the operator said that answers this, oldest first: learned quotes, then the event spine itself."""
+        found = self.learned.recall(query)
+        said = [" ".join(str(item["quote"]).lower().split()) for item in found]
+        for item in self.spine.recall(
+            query,
+            exclude_ids={str(message.get("event_id") or "") for message in session_messages},
+            limit=3 if about_the_past(query) else 2,
+        ):
+            quote = item["quote"].lower()
+            if len(found) < 4 and not any(quote in known or known in quote for known in said):
+                found.append(item)
+        return sorted(found, key=lambda item: item["timestamp"])
+
     def warm_for_chat(self) -> str:
         """Do the slow first reads of memory and the index; return the operator's name if known."""
         self._ensure_derived_memory_bootstrap()
         self.vector_store.search("warmup", k=1)
+        self.spine.refresh()
         memories = self.list_global_memories(query="", limit=8)
         profile = self.operator_profile_snapshot(session_id="", global_memories=memories)
         return str(profile.get("preferred_name") or "").strip()
@@ -478,10 +518,19 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             session_id=session_id,
             limit=recent_event_limit,
         )
+        learned_memories = self.recall_statements(query, session_messages=session_messages)
+        looking_back = about_the_past(query)
+        # Their own words answer a question about them; a project document that shares a word does not.
+        personal = bool(learned_memories) and (looking_back or bool(_ABOUT_THEM.search(query)))
         semantic_bundle = self._retrieve_semantic_context(
             query=query,
             retrieval_profile=resolved_retrieval_profile,
-            skip_vector_search=(skip_vector_search or recall_kind is not None),
+            skip_vector_search=(
+                skip_vector_search
+                or recall_kind is not None
+                or personal
+                or (looking_back and date_range(query, datetime.now()) is not None)
+            ),
         )
         grounded_knowledge_answer = None
         if recall_kind is None:
@@ -490,7 +539,6 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 retrieval_profile=resolved_retrieval_profile,
                 analysis_mode=analysis_mode,
             )
-        learned_memories = self.learned.recall(query)
         operator_profile = self.operator_profile_snapshot(
             session_id=session_id,
             global_memories=global_memories,
@@ -576,6 +624,9 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             recent_events=recent_events,
             knowledge_context=semantic_bundle["context"],
             learned_memories=learned_memories,
+            nothing_recalled=(
+                looking_back and not learned_memories and recall_kind != "session" and names_a_subject(query)
+            ),
             operator_profile=operator_profile,
             grounded_conversation_answer=grounded_conversation_answer,
             transcript_window=transcript_limit,
@@ -1681,6 +1732,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 metadata = result.get("metadata", {})
                 if metadata.get("memory_type") not in allowed_memory_types:
                     continue
+                if metadata.get("memory_type") == "active_work_item":
+                    continue  # read below from the spine, where its source message can be checked
                 candidates.append(
                     {
                         "id": result.get("id"),
@@ -1696,6 +1749,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         for event in pinned_events:
             memory_kind = str(event.payload.get("memory_kind") or "")
             if memory_kind not in {"pinned_memory", "operator_fact", "active_work_item"}:
+                continue
+            if not self._label_is_supported(event.payload):
                 continue
             candidates.append(
                 {
@@ -3713,7 +3768,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         for event in self.event_store.list_events_by_type("agent_query", limit=240):
             text = self._clean_grounded_memory_text(str(event.payload.get("text") or ""))
             lowered = text.lower()
-            if not lowered:
+            if not lowered or is_tool_session((event.metadata or {}).get("session_id") or ""):
                 continue
             if (
                 "direct artificial intelligence system environment" in lowered
@@ -5415,6 +5470,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         recent_events: List[Dict[str, Any]],
         knowledge_context: str,
         learned_memories: Sequence[Dict[str, Any]] = (),
+        nothing_recalled: bool = False,
         operator_profile: Optional[Dict[str, Any]] = None,
         grounded_conversation_answer: Optional[Dict[str, Any]] = None,
         transcript_window: int,
@@ -5425,9 +5481,18 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         standard_like = prompt_mode == "standard" and retrieval_profile in {"standard", "architecture"}
         sections: List[str] = [f"Retrieval profile: {agent_name} ({prompt_mode}, {retrieval_profile})"]
         if learned_memories:
+            speaker = str((operator_profile or {}).get("preferred_name") or "").strip() or "the operator"
+            # Compared on the live 3B model: without the speaker on each line and the closing sentence it
+            # answers "I have no memories" with the quote in front of it.
             sections.append(
-                "Operator's own statements:\n(What they told you earlier. \"I\" and \"my\" mean the operator.)\n"
-                + "\n".join(f"- {describe(memory)}" for memory in learned_memories)
+                f"What you remember {speaker} saying to you in past conversations:\n"
+                + "\n".join(f"- On {recollection(memory, speaker)}" for memory in learned_memories)
+                + f'\nThese are your real memories. Use them to answer, and speak to {speaker} as "you".'
+            )
+        elif nothing_recalled:
+            sections.append(
+                "What you remember about this:\n(You searched every past conversation and found nothing about this. "
+                "Unless it was said in this conversation, tell them so and do not guess.)"
             )
         if knowledge_context:
             context_text = knowledge_context

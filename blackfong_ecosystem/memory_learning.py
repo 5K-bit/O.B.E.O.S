@@ -32,16 +32,16 @@ KINDS = ("fact", "preference", "decision", "open_work")
 QUIET_SECONDS = 120.0
 MAX_STATEMENTS_PER_RUN = 12
 # Conversations driven by tools, not by the operator.
-_NOT_THE_OPERATOR = {"probe", "benchmark", "evaluation", "test"}
+NOT_THE_OPERATOR = {"probe", "benchmark", "evaluation", "test"}
 
-_SECRET = re.compile(
+SECRET = re.compile(
     r"\b(?:password|passcode|passphrase|api[ _-]?key|secret|private key|token|pin(?: code| number)?|ssn|cvv"
     r"|social security|credit card)\b|\b(?:sk|ghp|gho|xox[bp])[-_][A-Za-z0-9_-]{8,}|\b\d(?:[ -]?\d){12,18}\b",
     re.IGNORECASE,
 )
 # Carried out when said; see DAISE._memory_command.
 _MEMORY_COMMAND = re.compile(r"(?:\S+\s+){0,2}(?:remember|forget)\b", re.IGNORECASE)
-_SENTENCE_END = re.compile(r"(?<=[a-z0-9)\"'][.!?])\s+|\n+")
+SENTENCE_END = re.compile(r"(?<=[a-z0-9)\"'][.!?])\s+|\n+")
 
 _SCHEMA = {
     "type": "object",
@@ -99,11 +99,11 @@ def label_statement(text: str, client: httpx.Client) -> Dict[str, Any]:
 def statements(text: str, is_question: Callable[[str], bool]) -> List[str]:
     """The sentences that could state something lasting; the rest never reach the model."""
     found = []
-    for sentence in _SENTENCE_END.split(str(text or "")):
+    for sentence in SENTENCE_END.split(str(text or "")):
         sentence = " ".join(sentence.split())
         if len(sentence.split()) < 4 or len(sentence) > 400 or not subject_words(sentence):
             continue
-        if is_question(sentence) or _SECRET.search(sentence) or _MEMORY_COMMAND.match(sentence):
+        if is_question(sentence) or SECRET.search(sentence) or _MEMORY_COMMAND.match(sentence):
             continue
         found.append(sentence)
     return found
@@ -228,9 +228,19 @@ class LearnedMemory:
         return False
 
 
-def describe(memory: Dict[str, Any]) -> str:
+def _day(memory: Dict[str, Any]) -> str:
     said = datetime.fromtimestamp(float(memory["timestamp"]) / 1000)
-    return f'{said:%b} {said.day}: "{memory["quote"]}"'
+    year = "" if said.year == datetime.now().year else f", {said.year}"
+    return f"{said:%b} {said.day}{year}"
+
+
+def describe(memory: Dict[str, Any]) -> str:
+    return f'{_day(memory)}: "{memory["quote"]}"'
+
+
+def recollection(memory: Dict[str, Any], speaker: str) -> str:
+    verb = "asked you" if memory.get("kind") == "asked" else "said to you"
+    return f'{_day(memory)} {speaker} {verb}: "{memory["quote"]}"'
 
 
 class MemoryLearner:
@@ -263,7 +273,7 @@ class MemoryLearner:
     def turn_finished(self, *, session_id: str, origin: str = "", started_ms: Optional[int] = None) -> None:
         if not self.enabled or chat_settings.daise_backend != "ollama":
             return
-        if origin in _NOT_THE_OPERATOR:
+        if origin in NOT_THE_OPERATOR:
             if session_id not in self._skipped_sessions():
                 self.memory_service.event_store.add_event(
                     Event.new(source="daise", type=RETRACTED, payload={"skip_session": session_id}, confidence=1.0)
