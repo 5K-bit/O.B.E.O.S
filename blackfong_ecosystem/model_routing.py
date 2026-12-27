@@ -262,7 +262,7 @@ def backend_options_for_context(context: Dict[str, Any], agent_name: str = "jarv
             "max_attempts": 1, "retry_read_timeout": False,
             "num_predict": chat_settings.daise_num_predict,
             "num_ctx": chat_settings.daise_num_ctx,
-            "keep_alive": chat_settings.standard_keep_alive,
+            "keep_alive": chat_settings.daise_keep_alive,
             "think": False,
         }
         if chat_settings.daise_backend == "ollama":

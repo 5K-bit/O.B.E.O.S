@@ -295,6 +295,7 @@ class WebDashboard:
             "result": None,
         }
         self.update_active = False
+        self._stopped = threading.Event()
         self.update_thread: Optional[threading.Thread] = None
         self._tiny_autostart_thread: Optional[threading.Thread] = None
         self._cognition_snapshot_cache: Optional[tuple[float, str, Dict[str, Any]]] = None
@@ -386,8 +387,14 @@ class WebDashboard:
                 "error": None,
             }
         )
-        self.backend_bootstrap_thread = threading.Thread(target=self._warm_backend_services, daemon=True)
+        self.backend_bootstrap_thread = threading.Thread(target=self._warm_and_keep_loaded, daemon=True)
         self.backend_bootstrap_thread.start()
+
+    def _warm_and_keep_loaded(self) -> None:
+        from .backend_warmup import keep_selected_model_loaded
+
+        self._warm_backend_services()
+        keep_selected_model_loaded(self._stopped)  # returns only when the hub stops
 
     def _warm_backend_services(self) -> None:
         try:
@@ -2948,6 +2955,7 @@ class WebDashboard:
 
     def stop_dashboard(self, *, interactive: bool = False, prompt=None) -> None:
         self.update_active = False
+        self._stopped.set()
         if self.update_thread:
             self.update_thread.join(timeout=5)
         self.tinyprogrammer.handle_managed_shutdown(interactive=interactive, prompt=prompt)
