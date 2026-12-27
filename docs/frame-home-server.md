@@ -117,7 +117,21 @@ Bluetooth), hub logging in the background, recording that stops 1 s after speech
 replayed taps during a turn, and a dropped leading "Hey Blackfong". The glasses app now retries audio packets
 when the radio is busy; before, a radio that was busy 20% of the time lost 21% of the speech in simulation.
 
-**Not proven without the glasses:** real Bluetooth audio, the operator's own voice, and the lens itself.
+**Live benchmark, 2026-12-26 (project accepted as complete).** The operator's own voice, real Bluetooth and the real
+lens. Main at cb65b14, `llama3.2:3b`:
+
+| Spoken question | Recording | Reply after recording ended | On the lens |
+|---|---|---|---|
+| What time is it? | 8 s (cap) | 6.3 s | Correct |
+| What am I looking at? | 8 s (cap) | 3.9 s | "I don't have visual access." (true) |
+| What is your name? | 3.7 s | 6.9 s | Correct |
+
+All three were transcribed correctly, and "Speak now" appeared 0.2-0.3 s after each double tap. A fourth double tap
+failed because the Bluetooth link was lost, and the bridge did not find the glasses again in the next 3 minutes. The
+logs don't show why.
+
+**Accepted as is:** the 1 s end-of-speech stop did not fire on two of three recordings. Background noise is suspected
+but unproven, because sound levels are not logged.
 
 **Known gap:** triple tap ("look") sends no image to any model, only details about the photo, so its answer
 is not based on what the camera saw.
