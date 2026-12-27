@@ -26,6 +26,8 @@ _HEADING = re.compile(r"^#{1,6}\s+(?P<title>.+?)\s*#*$")
 _NUMBERED = re.compile(r"^\d+\.\s+(?P<text>.+)$")
 # Box-drawing characters cost a token each and mean nothing to the model.
 _DIAGRAM = re.compile("[\u2500-\u257f]")
+# Page furniture: HTML, badges, images and rows of jump links.
+_FURNITURE = re.compile(r"^\s*(?:<|\[?!\[|-{3,}\s*$|\[[^\]]+\]\(#.*\]\(#)")
 _MIN_COVERAGE = 0.6
 
 
@@ -68,7 +70,7 @@ def _split_sections(path: str, content: str) -> List[DocSection]:
             fenced = not fenced
             continue
         heading = None if fenced else _HEADING.match(line)
-        if fenced and _DIAGRAM.search(line):
+        if fenced and _DIAGRAM.search(line) or not fenced and _FURNITURE.match(line):
             continue
         if heading:
             flush()
@@ -140,8 +142,13 @@ class ProjectDocs:
                     items[-1] += f" {line.strip()}"
         return [plain_text(item) for item in items[:limit]]
 
-    def find(self, subjects: Sequence[str], *, max_chars: int = 300) -> Optional[Dict[str, str]]:
-        """The passage that covers most of the subject words, or None when no document really does."""
+    def find(
+        self, subjects: Sequence[str], *, max_chars: int = 300, one_word_is_enough: bool = False
+    ) -> Optional[Dict[str, str]]:
+        """The passage that covers most of the subject words, or None when no document really does.
+
+        Set one_word_is_enough when these documents are already known to be what the question is about.
+        """
         words = {word for word in subjects if word}
         sections = self.sections()
         if not words or not sections:
@@ -157,7 +164,8 @@ class ProjectDocs:
             word: math.log(1 + len(sections) / (1 + sum(word in label | text for _, label, text in found)))
             for word in words
         }
-        total = sum(weight.values())
+        known = {word for _, in_label, in_text in found for word in in_label | in_text}
+        total = sum(weight[word] for word in (known if one_word_is_enough else words))
         names = {word for word, pattern in patterns.items() if _is_name(pattern, sections)}
         best, best_score = None, 0.0
         for section, in_label, in_text in found:
@@ -165,7 +173,7 @@ class ProjectDocs:
             if sum(weight[word] for word in matched) < _MIN_COVERAGE * total:
                 continue
             # One shared word is a coincidence unless the section is about it or it is a project's name.
-            if len(matched) < 2 and not in_label and not matched & names:
+            if not one_word_is_enough and len(matched) < 2 and not in_label and not matched & names:
                 continue
             score = sum(weight[word] for word in in_text) + 1.5 * sum(weight[word] for word in in_label)
             if score > best_score:

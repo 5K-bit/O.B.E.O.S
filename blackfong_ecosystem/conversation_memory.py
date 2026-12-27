@@ -533,7 +533,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             ),
         )
         grounded_knowledge_answer = None
-        if recall_kind is None:
+        if recall_kind is None and not semantic_bundle.get("from_component_map"):
             grounded_knowledge_answer = self.grounded_collection_answer(
                 query=query,
                 retrieval_profile=resolved_retrieval_profile,

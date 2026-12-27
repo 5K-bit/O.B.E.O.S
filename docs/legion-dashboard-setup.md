@@ -12,46 +12,17 @@ It shows:
 
 It does not stream screens or remote desktops.
 
-## 1. Start Blackcomputer Hub
+## 1. Reach The Hub
 
-From the O.B.E.O.S project root on Blackcomputer:
-
-```powershell
-.\tools\start-legion-hub.ps1
-```
-
-This prints the local pairing token and starts the HUD on:
+The hub on BLACKFONG already runs, on `127.0.0.1:8088`, and is reached over Tailscale only. It is never opened to the
+local network, so no firewall rule is needed. With Tailscale signed in on the Legion, open:
 
 ```text
-http://<blackcomputer-lan-address>:8080/legion
+https://blackfong.tail12c001.ts.net:8443/legion
 ```
 
-If you already know the LAN address, open that address from the Legion. If local name resolution works on your network, try:
-
-```text
-http://blackcomputer.local:8080/legion
-http://blackcomputer:8080/legion
-```
-
-If the Legion cannot reach the page but Blackcomputer can open it locally, allow the HUD through Windows Firewall from Administrator PowerShell:
-
-```powershell
-New-NetFirewallRule `
-  -DisplayName "O.B.E.O.S Legion HUD 8080" `
-  -Direction Inbound `
-  -Action Allow `
-  -Protocol TCP `
-  -LocalPort 8080 `
-  -Profile Private
-```
-
-You can also start manually:
-
-```powershell
-$env:BLACKFONG_HUD_HOST="0.0.0.0"
-$env:BLACKFONG_HUD_PORT="8080"
-python -m blackfong_ecosystem.cli hud --host 0.0.0.0 --port 8080 --no-open-browser
-```
+`tools/start-legion-hub.ps1` and `tools/install-legion-autostart.ps1` are from the earlier setup. They open port 8080
+to the whole local network, so do not use them on BLACKFONG.
 
 ## 2. Pair The Legion
 
@@ -74,7 +45,7 @@ On the Legion in SteamOS Desktop Mode:
 5. Add a fullscreen/kiosk URL argument for your Blackcomputer hub, for example:
 
 ```text
---kiosk http://blackcomputer.local:8080/legion
+--kiosk https://blackfong.tail12c001.ts.net:8443/legion
 ```
 
 If that browser does not support `--kiosk`, use its fullscreen app/window option and point it at the same URL.
@@ -87,7 +58,7 @@ Set the token printed by `blackfong legion token`:
 
 ```bash
 export BLACKFONG_SENTINEL_AGENT_TOKEN="paste-token-here"
-export BLACKFONG_HUB_URL="http://blackcomputer.local:8080"
+export BLACKFONG_HUB_URL="https://blackfong.tail12c001.ts.net:8443"
 ```
 
 Run:
