@@ -5,7 +5,7 @@ import re
 import time
 from typing import Any, Dict, List, Sequence
 from .component_map import component_map
-from .project_docs import project_docs
+from .project_docs import project_docs, word_pattern
 from .retrieval_profiles import retrieval_profile_settings
 from .storage import NullVectorStore
 
@@ -37,9 +37,12 @@ def is_on_subject(hit: Dict[str, Any], subjects: set[str], hinted_collections: S
     """Whether a nearest neighbour is about the question, rather than merely the least distant."""
     if hit.get("collection") and hit["collection"] in hinted_collections:
         return True
-    text = f"{hit.get('title') or ''} {hit.get('text') or ''}".lower()
-    shared = sum(1 for word in subjects if re.search(rf"\b{re.escape(word)}", text))
-    return shared >= 2 or (shared == 1 and float(hit.get("relevance") or 0.0) >= _STRONG_RELEVANCE)
+    text = f"{hit.get('title') or ''} {hit.get('text') or ''}"
+    shared = sum(1 for word in subjects if word_pattern(word).search(text))
+    # A shelf the question does not name, such as a comic series or a course, holds pages of everyday
+    # words. Two of them, "blue" and "sky", do not make a page about the question.
+    enough = 1 if float(hit.get("relevance") or 0.0) >= _STRONG_RELEVANCE else 2
+    return shared >= enough and (enough == 1 or not hit.get("collection"))
 
 
 class SemanticRetrieval:

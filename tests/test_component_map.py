@@ -66,6 +66,11 @@ def test_a_project_is_found_however_its_name_is_written(harbour, question):
     assert "relights them" in harbour.find(question)["text"]
 
 
+@pytest.mark.parametrize("question", ["what starts LampLighter?", "how is LampLighter started?"])
+def test_every_form_of_start_gets_the_line_about_starting(harbour, question):
+    assert "lamplighter serve" in harbour.find(question)["text"]
+
+
 def test_an_answer_holds_only_the_lines_the_question_needs(harbour):
     text = {
         about: harbour.find(question)["text"]

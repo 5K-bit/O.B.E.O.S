@@ -941,7 +941,7 @@ class FrameBridgeService:
                 import httpx
 
                 operator_name = await asyncio.to_thread(_stated_operator_name)
-                # The options must match D.A.I.S.E turns: Ollama reloads a model when num_ctx/num_gpu
+                # The options must match D.A.I.S.E turns: Ollama reloads a model when num_ctx/num_gpu/num_thread
                 # differ. The system message must match too: its prefix is what gets reused.
                 body = {
                     "model": model,
@@ -955,7 +955,7 @@ class FrameBridgeService:
                     "keep_alive": "30m",
                     "options": {
                         "num_ctx": chat_settings.daise_num_ctx,
-                        "num_gpu": chat_settings.daise_num_gpu,
+                        **chat_settings.daise_load_options(),
                         "num_predict": 1,
                     },
                 }

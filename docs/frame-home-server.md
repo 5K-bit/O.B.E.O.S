@@ -101,7 +101,7 @@ Nearly all of the remaining time is the model call itself.
 **Display model.** Requests that carry `reply_char_budget` use `chat_settings.display_model` first
 (`BLACKFONG_DISPLAY_MODEL`, default `llama3.2:3b`), with `daise_model` as fallback. Set it to an empty string
 to turn this off. The default was `llama3.2:1b` until 2026-12-25; it is no faster once the prompt is cached,
-and it gets facts wrong (capital of Australia: "Canine").
+and it gets facts wrong.
 
 **Rehearsal, 2026-12-25.** Recorded speech through the real bridge, an isolated hub and the real models, with
 only Bluetooth simulated. Times run from the end of speech to the reply reaching the lens:

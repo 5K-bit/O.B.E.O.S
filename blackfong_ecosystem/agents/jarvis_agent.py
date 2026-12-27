@@ -1160,6 +1160,8 @@ class JARVISAgent(Agent):
                 {"Relevant global memory", "Session summaries", "Conversational stance", "Conversation continuity"}
             )
             guidance_text = ""
+        if any(str(hit.get("id") or "").startswith("component:") for hit in memory_context.get("knowledge_hits") or []):
+            omitted_prompt_sections.add("Conversational stance")  # advice for broad questions; the map has the answer
         if str((context.get("runtime_truth") or {}).get("kind") or "") == "memory_command":
             omitted_prompt_sections.add("What you remember")  # the command's result already lists them
         if compact_stance and "Conversational stance:" in prompt_context:

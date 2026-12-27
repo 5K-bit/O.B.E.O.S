@@ -5824,6 +5824,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             transcript_window=None,
             global_memory_limit=None,
         )
+        recall_kind = self._detect_grounded_memory_query(query)  # slow, and the same for every candidate
         ranked: List[Dict[str, Any]] = []
         seen_ids = set()
         for candidate in candidates:
@@ -5837,6 +5838,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 self._score_memory_candidate(
                     candidate,
                     query=query,
+                    recall_kind=recall_kind,
                     session_id=session_id,
                     profile=profile,
                 ),
@@ -5851,6 +5853,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         candidate: Dict[str, Any],
         *,
         query: str,
+        recall_kind: Optional[str],
         session_id: Optional[str],
         profile: Dict[str, Any],
     ) -> float:
@@ -5860,7 +5863,6 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         haystack = f"{text}\n{title}\n{metadata}".lower()
         query_tokens = self._tokenize(query)
         keyword_tokens = [str(token).lower() for token in profile.get("memory_keywords", ())]
-        recall_kind = self._detect_grounded_memory_query(query)
         memory_type = str(candidate.get("memory_type") or "")
         candidate_session_id = str(metadata.get("session_id", ""))
 

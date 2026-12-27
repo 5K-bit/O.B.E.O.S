@@ -88,7 +88,7 @@ def label_statement(text: str, client: httpx.Client) -> Dict[str, Any]:
                 "temperature": 0,
                 "num_predict": 80,
                 "num_ctx": chat_settings.daise_num_ctx,
-                "num_gpu": chat_settings.daise_num_gpu,
+                **chat_settings.daise_load_options(),
             },
         },
     )

@@ -61,6 +61,7 @@ FRESH_QUESTIONS = [
     ("tell me about Blackforge", [r"scaffold|template"]),
     ("what's QuietDrop's address?", [r"8844"]),
     ("how do I restart the hub?", [r"stop-process|end the|supervisor|restart"]),
+    ("what starts the hub on BLACKFONG?", [r"obeos hub|hub_server|scheduled task"]),
     ("does EarthGlass draw the globe?", [r"obeos earth|does not|doesn't|no\b|suppl"]),
 ]
 ORDINARY = [

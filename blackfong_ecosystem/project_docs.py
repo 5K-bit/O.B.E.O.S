@@ -81,12 +81,17 @@ def _split_sections(path: str, content: str) -> List[DocSection]:
     return sections
 
 
-def _word_pattern(word: str) -> re.Pattern[str]:
+def word_pattern(word: str) -> re.Pattern[str]:
+    """The word in its usual endings, or opening a joined name such as EarthGlass.
+
+    Any longer word would let "car" find "carry" and "planes" find "planetary".
+    """
     if word.isdigit():
         return re.compile(rf"\b{word}\b")
     # A trailing plural should not hide a match in either direction.
     stem = word[:-1] if word.endswith("s") and len(word) > 3 else word
-    return re.compile(rf"\b{re.escape(stem)}", re.IGNORECASE)
+    endings = rf"(?:e?s|ly|{re.escape(stem[-1])}?(?:e?d|ing|e?rs?))?\b"  # "scan" also finds "scanned"
+    return re.compile(rf"\b{re.escape(stem)}(?:{endings}|(?=(?-i:[A-Z][a-z])))", re.IGNORECASE)
 
 
 def _is_name(pattern: re.Pattern[str], sections: Sequence[DocSection]) -> bool:
@@ -153,7 +158,7 @@ class ProjectDocs:
         sections = self.sections()
         if not words or not sections:
             return None
-        patterns = {word: _word_pattern(word) for word in words}
+        patterns = {word: word_pattern(word) for word in words}
         found = []
         for section in sections:
             label = f"{Path(section.path).stem.replace('-', ' ')} {section.title}"
