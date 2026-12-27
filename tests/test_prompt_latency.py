@@ -1,16 +1,19 @@
 """Prompt shape rules that keep a local model's cached conversation usable between turns."""
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 from pathlib import Path
 
 import pytest
 
-from blackfong_ecosystem import backend_warmup, chat_backends
+from blackfong_ecosystem import backend_warmup, chat_backends, memory_learning, model_routing
 from blackfong_ecosystem.chat_backends import OllamaChatBackend, fold_turn_notes
 from blackfong_ecosystem.config import ChatSettings
 from blackfong_ecosystem.conversation_memory import ConversationMemoryService
 from blackfong_ecosystem.daise_identity import CHAT_SYSTEM_PROMPT
 from blackfong_ecosystem.memory_retrieval import is_on_subject, subject_words
+from blackfong_ecosystem.project_docs import word_pattern
 from blackfong_ecosystem.storage import EventStore, NullVectorStore
 
 
@@ -111,15 +114,42 @@ def test_latest_requested_name_replaces_the_earlier_one(memory):
 def test_priming_sends_the_finished_exchange_without_private_notes(posted):
     messages = [*HISTORY, _message("system", "secret note"), _message("user", "q2")]
     thread = OllamaChatBackend(model="m").prime_next_turn(
-        messages, "q2", "a2", fold_turn_notes=True, num_ctx=8192, num_gpu=0
+        messages, "q2", "a2", fold_turn_notes=True, num_ctx=8192, num_gpu=0, num_thread=8
     )
     thread.join(timeout=5)
 
     (payload,) = posted
     assert payload["messages"][:5] == [*HISTORY, _message("user", "q2"), _message("assistant", "a2")]
     assert "secret note" not in str(payload)
-    # A different num_ctx or num_gpu would make Ollama reload the model.
-    assert payload["options"] == {"num_ctx": 8192, "num_predict": 1, "num_gpu": 0}
+    # A different num_ctx, num_gpu or num_thread would make Ollama reload the model.
+    assert payload["options"] == {"num_ctx": 8192, "num_predict": 1, "num_gpu": 0, "num_thread": 8}
+
+
+def test_every_request_loads_her_model_the_same_way(posted, monkeypatch):
+    """One caller with different load options costs a reload of several seconds, there and back."""
+    settings = dataclasses.replace(ChatSettings.from_env(), daise_backend="ollama", daise_num_thread=6)
+    for module in (backend_warmup, memory_learning, model_routing):
+        monkeypatch.setattr(module, "chat_settings", settings)
+    turn = model_routing.backend_options_for_context({}, "daise")
+    backend = OllamaChatBackend(model="m")
+    backend.prime_next_turn([*HISTORY, _message("user", "q2")], "q2", "a2", **turn).join(timeout=5)
+    backend_warmup.warm_selected_model()
+    with contextlib.suppress(KeyError):  # the stand-in reply carries no message
+        memory_learning.label_statement("I live in Ohio.", chat_backends.client_for())
+    with contextlib.suppress(Exception):
+        backend.generate([*HISTORY, _message("user", "q2")], **turn)
+
+    loads = [{k: p["options"].get(k) for k in ("num_ctx", "num_gpu", "num_thread")} for p in posted]
+    assert len(loads) == 4
+    assert loads == [{"num_ctx": turn["num_ctx"], "num_gpu": turn["num_gpu"], "num_thread": 6}] * 4
+
+
+def test_sorting_memories_reads_the_question_once(memory, monkeypatch):
+    seen = []
+    monkeypatch.setattr(memory, "_detect_grounded_memory_query", lambda query: seen.append(query))
+    candidates = [{"id": str(n), "text": f"fact {n}", "metadata": {}} for n in range(50)]
+    ranked = memory._rank_memory_candidates(candidates, query="what now?", agent_name=None, session_id=None)
+    assert len(ranked) == 50 and seen == ["what now?"]
 
 
 def test_warmup_reads_the_same_instructions_a_real_turn_sends(posted):
@@ -177,6 +207,27 @@ def test_one_shared_word_needs_a_close_match():
     assert subjects == {"rough"}
     assert not is_on_subject({"text": "a rough night in the alley", "relevance": 0.45}, subjects, [])
     assert is_on_subject({"text": "a rough night in the alley", "relevance": 0.55}, subjects, [])
+
+
+def test_a_comic_page_is_not_about_the_sky():
+    subjects = subject_words("why is the sky blue?")
+    page = {"text": "AS THE BLUE SKY BRINGS LIGHT TO EVERY DAY", "relevance": 0.42, "collection": "comics"}
+    assert not is_on_subject(page, subjects, [])
+    assert is_on_subject(page, subjects, ["comics"])  # the question named the series
+    assert is_on_subject({**page, "relevance": 0.6}, subjects, [])
+    assert is_on_subject({**page, "collection": ""}, subjects, [])
+
+
+@pytest.mark.parametrize("word, text, found", [
+    ("car", "events that carry a display budget", False),
+    ("planes", "planetary layers", False),
+    ("planes", "a plane landed", True),
+    ("scan", "it scanned the ports", True),
+    ("earth", "EarthGlass serves the map", True),
+    ("3000", "port 30001", False),
+])
+def test_a_word_matches_its_endings_but_not_a_longer_word(word, text, found):
+    assert bool(word_pattern(word).search(text)) is found
 
 
 def test_warmup_includes_the_operator_name_a_real_turn_sends(posted, monkeypatch):

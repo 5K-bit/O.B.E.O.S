@@ -266,7 +266,7 @@ def backend_options_for_context(context: Dict[str, Any], agent_name: str = "jarv
             "think": False,
         }
         if chat_settings.daise_backend == "ollama":
-            options["num_gpu"] = chat_settings.daise_num_gpu
+            options.update(chat_settings.daise_load_options())
             options["fold_turn_notes"] = True
         return options
     mode = normalize_response_mode(context.get("analysis_mode") or context.get("response_mode"))

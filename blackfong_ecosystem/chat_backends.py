@@ -164,6 +164,8 @@ class OllamaChatBackend(BaseChatBackend):
         }
         if effective_num_gpu is not None:
             payload["options"]["num_gpu"] = effective_num_gpu
+        if options.get("num_thread"):
+            payload["options"]["num_thread"] = int(options["num_thread"])
         if "think" in options:
             payload["think"] = bool(options["think"])
         if "temperature" in options:
@@ -377,6 +379,8 @@ class OllamaChatBackend(BaseChatBackend):
         }
         if options.get("num_gpu") is not None:
             payload_options["num_gpu"] = int(options["num_gpu"])
+        if options.get("num_thread"):
+            payload_options["num_thread"] = int(options["num_thread"])
         payload = {
             "model": options.get("model") or self.model,
             "messages": conversation,
@@ -421,6 +425,8 @@ class OllamaChatBackend(BaseChatBackend):
         }
         if effective_num_gpu is not None:
             payload["options"]["num_gpu"] = effective_num_gpu
+        if options.get("num_thread"):
+            payload["options"]["num_thread"] = int(options["num_thread"])
         if "think" in options:
             payload["think"] = bool(options["think"])
         if "temperature" in options:

@@ -34,7 +34,7 @@ def warm_ollama_model(
         and target_model == chat_settings.model_for_agent("daise")
     )
     if use_daise_runtime:
-        options["num_gpu"] = chat_settings.daise_num_gpu
+        options.update(chat_settings.daise_load_options())
     messages = [{"role": "user", "content": "hi"}]
     if use_daise_runtime:
         # Read the static instructions now, so the first real turn finds them cached.

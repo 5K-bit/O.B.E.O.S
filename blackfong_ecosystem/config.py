@@ -147,6 +147,12 @@ class LlamaCppSettings:
         )
 
 
+def _small_processor_threads() -> int:
+    """Every thread on a small processor. Larger ones often mix fast and slow cores, so Ollama decides."""
+    count = os.cpu_count() or 0
+    return count if count <= 8 else 0
+
+
 @dataclass(frozen=True)
 class ChatSettings:
     """Runtime settings for the local chat and memory stack."""
@@ -175,6 +181,9 @@ class ChatSettings:
     # than GPU offload for the configured D.A.I.S.E. model. Keep this override
     # specific to D.A.I.S.E.; Ollama's -1 value restores automatic GPU selection.
     daise_num_gpu: int = 0
+    # Measured on that ThinkPad: all 8 threads read a prompt about 40% faster than Ollama's own choice.
+    # 0 leaves the number to Ollama.
+    daise_num_thread: int = 0
     # Small-display turns (requests carrying reply_char_budget, e.g. Brilliant Frame) are short by
     # construction, so they use a smaller model first, with daise_model as fallback. Empty disables.
     display_model: str = "llama3.2:3b"
@@ -329,6 +338,13 @@ class ChatSettings:
                 chain.append(candidate)
         return tuple(chain)
 
+    def daise_load_options(self) -> dict[str, int]:
+        """What decides how Ollama loads her model. Every request must send the same, or it reloads."""
+        options = {"num_gpu": self.daise_num_gpu}
+        if self.daise_num_thread:
+            options["num_thread"] = self.daise_num_thread
+        return options
+
     @staticmethod
     def from_env() -> "ChatSettings":
         default_model = os.getenv("BLACKFONG_OLLAMA_MODEL", "llama3.2:3b")
@@ -369,6 +385,7 @@ class ChatSettings:
             daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "2048")),
             daise_num_ctx=int(os.getenv("BLACKFONG_DAISE_NUM_CTX", "8192")),
             daise_num_gpu=int(os.getenv("BLACKFONG_DAISE_NUM_GPU", "0")),
+            daise_num_thread=int(os.getenv("BLACKFONG_DAISE_NUM_THREAD") or _small_processor_threads()),
             display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:3b").strip(),
             earth_explanation_model=os.getenv("BLACKFONG_EARTH_EXPLANATION_MODEL", "gemma3:1b-it-qat"),
             earth_explanation_timeout=float(os.getenv("BLACKFONG_EARTH_EXPLANATION_TIMEOUT", "120")),
