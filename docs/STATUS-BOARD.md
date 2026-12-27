@@ -39,6 +39,16 @@ not, it goes in the parking lot.
 | Issue #17 BES-1 validation backlog | Open |
 | **D.A.I.S.E. daily chat** | **Live since 2026-12-26** (PR #21), learning from chats included. `llama3.2:3b` on BLACKFONG. In a quiet five-question test, replies started in 0.8–7.7 s, three of five under the 5 s target. They took up to 20 s when two programs used the model at once. The small model still gets details wrong |
 
+## Completed projects
+
+| Project | Completed | Benchmark |
+|---|---|---|
+| **Frame glasses, talk to D.A.I.S.E.** (Brilliant Labs Frame, BLACKFONG as the server) | 2026-12-26, accepted by the operator after a live test | 3 of 3 spoken questions heard correctly and answered on the lens, 3.9-6.9 s after recording ended (about 53 s on 2026-12-25). "Speak now" in about 0.3 s |
+
+Accepted as they are, not open work: recording can run to its 8 s cap instead of stopping when speech ends (2 of 3
+turns), the Bluetooth link dropped once with no known cause, and "look" does not see the photo. Details:
+[`frame-home-server.md`](frame-home-server.md).
+
 ## Open threads, in priority order
 
 1. **Clear the junk out of her old memory (Pass 3).** About 100 saved "projects" are chatter such as "Time is it", and
