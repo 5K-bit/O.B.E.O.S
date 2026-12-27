@@ -42,9 +42,9 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 QUICK_TRANSCRIPT_FLOOR = 6
 
 _PROMPT_CONTEXT_SECTION = re.compile(
-    r"^(?P<title>Retrieval profile|Operator's own statements|Bounded retrieval context|Operator profile|"
+    r"^(?P<title>Retrieval profile|What you remember|Bounded retrieval context|Operator profile|"
     r"Conversational stance|Conversation continuity|Specialist continuity|"
-    r"Session summaries|Relevant global memory|Recent ecosystem events):"
+    r"Session summaries|Relevant global memory|Recent ecosystem events)(?:(?<=What you remember) [^:]*)?:"
 )
 
 
@@ -1160,6 +1160,8 @@ class JARVISAgent(Agent):
                 {"Relevant global memory", "Session summaries", "Conversational stance", "Conversation continuity"}
             )
             guidance_text = ""
+        if str((context.get("runtime_truth") or {}).get("kind") or "") == "memory_command":
+            omitted_prompt_sections.add("What you remember")  # the command's result already lists them
         if compact_stance and "Conversational stance:" in prompt_context:
             compacted_prompt_sections.add("Conversational stance")
         chat_prompt_context = _compact_prompt_context_for_chat(
@@ -1234,8 +1236,12 @@ class JARVISAgent(Agent):
 
         # Deterministic answers and runtime facts are evidence for the model's own reply.
         if context.get("allow_deterministic_evidence", True) is not False:
+            quoted = "What you remember " in prompt_context
+            grounded_memory = self._grounded_memory_response(context)
+            if quoted and (grounded_memory or {}).get("metadata", {}).get("kind") != "session":
+                grounded_memory = None  # a template recap only competes with what they really said
             for label, grounded in (
-                ("Memory-backed answer", self._grounded_memory_response(context)),
+                ("Memory-backed answer", grounded_memory),
                 ("Knowledge-collection answer", self._grounded_knowledge_response(context, user_input=user_input)),
             ):
                 evidence_message = grounded_answer_message(label, grounded)

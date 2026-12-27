@@ -5,7 +5,7 @@ comes next. Update it at the end of each pass. **D.A.I.S.E. reads this file live
 her to know. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-26 (PR #20 and PR #21 merged; Pass 2, the glasses work and the start of Pass 3 are live)._
+_Last reviewed: 2026-12-26 (Pass 2 and the glasses work are live; Pass 3 has learning and recall of past conversations)._
 
 ---
 
@@ -51,8 +51,8 @@ turns), the Bluetooth link dropped once with no known cause, and "look" does not
 
 ## Open threads, in priority order
 
-1. **Clear the junk out of her old memory (Pass 3).** About 100 saved "projects" are chatter such as "Time is it", and
-   the index holds test entries and library files. Needs the operator's OK.
+1. **Know the system (Pass 3).** Give D.A.I.S.E. one map of every component from `obeos_ecosystem.toml`, so she can answer
+   from the whole of O.B.E.O.S. and not only from its documents.
 2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
    folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
 3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
@@ -107,7 +107,7 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
 **Pass 2 results (2026-12-25)**
 - Slow because each turn re-read the whole conversation, unrelated index matches (comics, Python library files)
   went into every prompt, and `localhost` cost 2 s per request. All three are fixed.
-- Tests wrote into the real event log and index from August to 2026-12-20. "Call me Five" was test data. Tests
+- Tests wrote into the real event log and index from August to 2026-12-20. Tests
   now use a throwaway data root (`BLACKFONG_DATA_ROOT`) and cannot open a real desktop.
 - The glasses edits from the live checkout are combined into this branch. The live checkout now runs the merged version;
   a copy of the originals is in `obeos-wip-backups/glasses-edits-2026-12-26.patch`.
@@ -124,8 +124,6 @@ branches and the worktree. Commit the submodule pins and protect the EarthGlass 
   once it claimed to have checked something it had not. Copy commands from the document, not from her.
 
 **Still open in Pass 2**
-- Clean the test entries and library files out of the live index (needs the operator's OK). Events are immutable, so
-  test turns there can only be ignored, not deleted.
 - One pytest group crashes at interpreter exit (0xc0000409) after every test passes. It predates Pass 2.
 
 ### Pass 3: She knows, and she learns
@@ -134,12 +132,20 @@ The model itself never changes from being used. What grows is her memory, so tha
    model labels each new statement as worth keeping or not. She keeps the operator's exact words with the date, and a
    newer statement replaces an older one on the same subject. Questions are skipped, and so is anything that looks like
    a password or card number. "Remember that ...", "forget about ..." and "what do you know about me" work now.
-   Learning starts with the first chat after it goes live, not with old history. The four old text patterns still run
-   and should be retired with step 2. Recall matches words and keywords, so an unusual phrasing can miss.
-2. **Clean what is there.** Retire the chatter saved as "work", the test entries and the library files in the index
-   (needs the operator's OK; back up first).
-3. **Remember past conversations.** "What did we decide about the hub last week?" finds it by topic and date, from
-   any surface.
+   Older history is covered by step 2. Recall matches words and keywords, so an unusual phrasing can miss.
+2. **Remember past conversations. Built 2026-12-26** (`spine_recall.py`). The event spine is her memory; labels, summaries
+   and learned quotes only point back to it. When a question needs it, chat searches everything the operator has said, by
+   subject and date, and gives her the exact words with the day they were said. When nothing is found she says so.
+   - No history was changed or removed. Test sessions are ignored when recalling and stay stored. "Forget ..." now covers
+     past conversations too: she stops bringing it up, and the original stays in the log.
+   - Saved "work" labels count only if the message they came from really is about work. Session summaries, which had
+     stopped on 2026-08-13, are written again.
+   - Checked with `tools/recall_check.py` on a copy of the real history, looking at what the model is given: 51 of 53
+     questions about the past, 4 of 4 things never said, and no old quotes in 29 ordinary questions. Before: 5 of 53.
+   - Limits: it matches words, so a question that shares none with the original can miss. A recalled answer takes a few
+     seconds longer to start, and the small model can still embroider around a correct quote.
+3. **Tidy the search index.** Library files and test entries there get in the way of document search. This is the index
+   only, never the conversations (needs the operator's OK; back up first).
 4. **Know the system.** One map of every component from `obeos_ecosystem.toml`, plus the chosen project folders,
    read-only and refreshed when files change. Keys, tokens and personal folders stay out unless added by name.
 5. **Show and correct it.** A page that lists what she remembers, with delete and edit. (Chat commands work already.)

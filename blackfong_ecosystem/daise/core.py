@@ -3049,7 +3049,13 @@ class DAISE(ReportOrchestration):
         if forget:
             if not subject_words(forget.group("what")):
                 return ""
+            said = self.conversation_memory.spine.mentions(forget.group("what"))
             quotes = learned.forget(forget.group("what"))
+            if said and not quotes:
+                return (
+                    "Done just now, so confirm it to the operator: you will no longer bring up what they said about "
+                    "that. The original messages stay in the event log."
+                )
             if not quotes:
                 return "Tell the operator: nothing about that was in long-term memory, and you will not learn it."
             return (
@@ -3062,6 +3068,9 @@ class DAISE(ReportOrchestration):
                 shown = "; ".join(describe(memory) for memory in memories[:6])
                 more = f" There are {len(memories) - 6} more." if len(memories) > 6 else ""
                 return f"What the operator has told you, newest first: {shown}.{more}"
+            said = self.conversation_memory.recall_statements(text)
+            if said:
+                return "What the operator has told you, oldest first: " + "; ".join(map(describe, said)) + "."
             # Left empty, a small model fills the gap with things the operator never said.
             return (
                 "Tell the operator: nothing they have said is saved in long-term memory yet. It starts filling from "
@@ -3450,7 +3459,8 @@ class DAISE(ReportOrchestration):
         identity_shape = bool(tokens.intersection({"who", "what"})) and bool(
             tokens.intersection({"you", "daise", "assistant"})
         )
-        acronym_shape = "stand for" in normalized_compact and bool(
+        about_obeos = re.search(r"\b(?:obeos|o b e o s)\b", normalized_compact)
+        acronym_shape = not about_obeos and "stand for" in normalized_compact and bool(
             tokens.intersection({"daise", "d", "a", "i", "s", "e"})
         )
         recall_shape = bool(tokens.intersection({"remember", "carry", "forget"})) and bool(
