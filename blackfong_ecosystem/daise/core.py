@@ -30,6 +30,7 @@ from ..model_routing import (
 )
 from ..gps_service import GPSService
 from ..policy_engine import PolicyEngine
+from ..component_map import component_map
 from ..project_docs import project_docs
 from ..retrieval_profiles import normalize_retrieval_profile, retrieval_profile_settings
 from ..runtime_ownership import get_shared_memory_chamber
@@ -2256,7 +2257,10 @@ class DAISE(ReportOrchestration):
                 },
             }
 
-        if self._matches_creator_or_mission_reflection_truth(normalized_compact):
+        # "What is the Memory Chamber for" asks about that part, not about why O.B.E.O.S. exists.
+        if not component_map.named_in(user_input) and self._matches_creator_or_mission_reflection_truth(
+            normalized_compact
+        ):
             creator_reflection = self._build_grounded_creator_or_mission_reflection(
                 normalized_compact=normalized_compact,
                 operator_profile=operator_profile,

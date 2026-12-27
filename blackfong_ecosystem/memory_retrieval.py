@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import time
 from typing import Any, Dict, List, Sequence
+from .component_map import component_map
 from .project_docs import project_docs
 from .retrieval_profiles import retrieval_profile_settings
 from .storage import NullVectorStore
@@ -48,11 +49,28 @@ class SemanticRetrieval:
         """Answer from the project's documents as they are on disk now, ahead of the slower index."""
         started = time.perf_counter()
         found = project_docs.find(sorted(subjects | set(re.findall(r"\b\d+\b", query))))
+        return self._live_file_context(found, kind="project-doc", query=query, started=started)
+
+    def _component_context(self, query: str) -> Dict[str, Any] | None:
+        """Answer a question about the system's own parts from the component map."""
+        started = time.perf_counter()
+        found = component_map.find(query)
+        bundle = self._live_file_context(found, kind="component", query=query, started=started)
+        if bundle is not None:
+            bundle["context"] = (
+                f"From the O.B.E.O.S. component map. These are recorded facts, so answer from them:\n{found['text']}"
+            )
+            bundle["from_component_map"] = True
+        return bundle
+
+    def _live_file_context(
+        self, found: Dict[str, str] | None, *, kind: str, query: str, started: float
+    ) -> Dict[str, Any] | None:
         if found is None:
             return None
         hit = self._annotate_semantic_hit(
             {
-                "id": f"project-doc:{found['path']}#{found['title']}",
+                "id": f"{kind}:{found['path']}#{found['title']}",
                 "text": found["text"],
                 "relevance": 1.0,
                 "metadata": {"title": found["title"], "path": found["path"]},
@@ -106,6 +124,10 @@ class SemanticRetrieval:
         subjects = subject_words(query)
         hinted_collections = self._detect_collection_hints(query)
         ordinary_chat = retrieval_profile == "standard"
+        if ordinary_chat:
+            component = self._component_context(query)
+            if component is not None:
+                return component
         if ordinary_chat and subjects and not hinted_collections:
             document = self._project_document_context(subjects, query=query)
             if document is not None:

@@ -10,8 +10,10 @@ manifest_owner = "blackfong_ecosystem"
 id = "3000"
 path = "3000-main"
 aliases = ["3000", "project3000", "three_thousand"]
+# Names that are also everyday words. They count only where the sentence uses them as a name.
+everyday_names = ["3000"]
 roles = ["local_first_vision_sentinel", "motion_event_source"]
-description = "Local-first computer vision sentinel that records motion snapshots and publishes normalized OBEOS motion events."
+description = "Watches a camera, detects motion and saves snapshots, all on this computer."
 ports = []
 commands = [
   { name = "status", command = "3000 status", cwd = "3000-main", mode = "read_only" },
@@ -44,7 +46,7 @@ id = "quietdrop"
 path = "QuietDrop"
 aliases = ["QuietDrop", "quietdrop"]
 roles = ["local_file_intake", "review_queue", "archive_adapter"]
-description = "Local-first watched-folder intake and review/archive workflow."
+description = "Watches the folders the operator chooses for new files, queues those files for review, then archives them."
 ports = [
   { name = "web", port = 8844, protocol = "http", bind = "127.0.0.1" }
 ]
@@ -81,7 +83,7 @@ id = "nightwatch"
 path = "Night-watch-OS"
 aliases = ["Nightwatch", "Night Watch OS", "nightwatch-os"]
 roles = ["operator_dashboard", "system_snapshot", "overnight_shift_console"]
-description = "Local-first operator dashboard for shifts, tasks, and system telemetry."
+description = "A dashboard for night work. It tracks shifts, tasks and notes, and shows how the computer is doing."
 ports = [
   { name = "web", port = 8037, protocol = "http", bind = "127.0.0.1" }
 ]
@@ -118,7 +120,7 @@ id = "blackforge"
 path = "Blackforge"
 aliases = ["BlackForge", "Blackforge", "forge"]
 roles = ["project_scaffolder", "proposal_generator", "developer_tooling"]
-description = "Local-first project scaffolder with guarded output paths and preview/proposal mode."
+description = "Creates (scaffolds) the starting files for a new project from templates, and can show a preview before it writes anything."
 ports = []
 commands = [
   { name = "list_templates", command = "blackforge list-templates", cwd = "Blackforge", mode = "read_only" },
@@ -153,7 +155,7 @@ id = "maxpayne"
 path = "Max-Payne"
 aliases = ["MaxPayne", "Max Payne", "maxpayne"]
 roles = ["doctor_scan", "healing_advisor", "approval_gated_remediator"]
-description = "Local diagnostics and healing assistant with dry-run/approval defaults."
+description = "Checks the computer and its developer tools for problems, explains what is wrong, and can fix some of it."
 ports = []
 commands = [
   { name = "doctor", command = "maxpayne diagnose --no-history", cwd = "Max-Payne", mode = "read_only" },
@@ -173,7 +175,7 @@ data_paths = [
 ]
 offline_capabilities = ["doctor_checks", "dry_run_heal_plan", "local_log_explanation"]
 online_capabilities = ["dependency_install_when_approved"]
-launch_policy = { managed = false, autostart = false, approval_required = true, health_required = false, restart = "manual", notes = "Heal operations default to dry-run and require explicit approval to execute destructive changes." }
+launch_policy = { managed = false, autostart = false, approval_required = true, health_required = false, restart = "manual", notes = "It must have the operator's approval before it changes or fixes anything. Without approval it only shows what it would do (a dry run)." }
 [projects.knowledge]
 collection = "maxpayne"
 series = "MaxPayne"
@@ -186,7 +188,7 @@ id = "earthglass"
 path = "EarthGlass"
 aliases = ["EarthGlass", "earthglass", "earthglass-full"]
 roles = ["geospatial_provider_engine", "spatial_history", "layer_catalog"]
-description = "Renderer-independent spatial providers, normalized observations, bounded history, replay and resumable updates. OBEOS Earth owns presentation."
+description = "Collects map data, such as earthquakes and weather, keeps a history of it, and supplies it to other programs. EarthGlass does not draw anything itself: OBEOS Earth draws the globe."
 ports = [
   { name = "web", port = 8000, protocol = "http", bind = "127.0.0.1" }
 ]
@@ -223,7 +225,7 @@ id = "blackrelay"
 path = "Blackrelay"
 aliases = ["BlackRelay", "blackrelay"]
 roles = ["workflow_dispatcher_scaffold", "bounded_action_adapter"]
-description = "Planned local workflow dispatcher that reacts to canonical events and requests authorized actions."
+description = "Planned: it will react to events on this computer, such as a new file, and ask for the right approved action."
 ports = []
 commands = []
 health_checks = [
@@ -271,3 +273,106 @@ series = "PYBUS"
 domain = "obeos_ecosystem"
 category = "learning"
 description = "PYBUS learning platform, local lab contracts and scaffold readiness."
+
+# The parts that live inside this repository. Together with [[projects]] above, this is the one map of the
+# system that D.A.I.S.E. answers from. She reads it live, so an edit here is all it takes for her to know.
+# Parts are never health-checked or launched from here; only [[projects]] are.
+
+[[parts]]
+id = "workspace"
+name = "Blackfong Workspace"
+aliases = ["workspace"]
+everyday_names = ["workspace"]
+description = "The main desktop app: chat with D.A.I.S.E., Thoughtglass and the Memory Chamber in one native window."
+commands = [{ name = "open", command = "blackfong desktop workspace", mode = "long_running" }]
+notes = "From the O.B.E.O.S. folder, python desktop_shell.py opens the same app."
+
+[[parts]]
+id = "hub"
+name = "the hub"
+aliases = ["hub", "hud", "thoughtglass hud", "daise hub"]
+everyday_names = ["hub"]
+description = "The local web server behind the browser cockpit, the phones and the glasses. Every one of them talks to D.A.I.S.E. through it."
+ports = [{ name = "web", port = 8088, protocol = "http", bind = "127.0.0.1" }]
+commands = [{ name = "serve", command = "blackfong hud --host 127.0.0.1 --port 8088", mode = "long_running" }]
+notes = "On the home server BLACKFONG, the Local Services - LegionHUD scheduled task starts it and restarts it if it stops. Phones reach it over Tailscale only, never the local network."
+
+[[parts]]
+id = "tui"
+name = "the TUI"
+aliases = ["tui", "blackcomputer tui"]
+description = "The text-only screen for the terminal. It is the fallback when the desktop app is not available."
+commands = [{ name = "open", command = "blackfong tui", mode = "long_running" }]
+
+[[parts]]
+id = "obeos-earth"
+name = "OBEOS Earth"
+aliases = ["obeos earth", "earth desktop"]
+description = "The 3D globe app. It draws the globe and the map layers on screen, using the map data that EarthGlass supplies."
+commands = [{ name = "open", command = "blackfong desktop earth", mode = "long_running" }]
+notes = "It is optional and does not open with the Workspace."
+
+[[parts]]
+id = "legion"
+name = "Legion"
+aliases = ["legion", "legion dashboard", "legion cockpit"]
+everyday_names = ["legion"]
+description = "A fullscreen dashboard for a second device, served by the hub at /legion. It shows system health, events and quick chat."
+commands = [{ name = "pairing_token", command = "blackfong legion token", mode = "read_only" }]
+notes = "Each device has to be paired with a token first."
+
+[[parts]]
+id = "frame-bridge"
+name = "the Frame bridge"
+aliases = ["frame bridge", "frame glasses", "brilliant frame"]
+description = "Connects the Brilliant Labs Frame glasses to D.A.I.S.E. over Bluetooth, so the operator can ask by voice and read the answer on the lens."
+commands = [{ name = "status", command = "blackfong frame status", mode = "read_only" }]
+notes = "The OBEOS Frame Bridge scheduled task starts it at logon on the home server BLACKFONG."
+
+[[parts]]
+id = "thoughtglass"
+name = "Thoughtglass"
+aliases = ["thoughtglass"]
+description = "The live view of what D.A.I.S.E. and the system are thinking and doing. It draws current cognition as a moving graph."
+
+[[parts]]
+id = "memory-chamber"
+name = "the Memory Chamber"
+aliases = ["memory chamber"]
+description = "The workbench for exploring stored knowledge and memories in depth, as a graph and an archive. Thoughtglass shows the present, the Memory Chamber holds the past."
+
+[[parts]]
+id = "event-spine"
+name = "the event spine"
+aliases = ["event spine", "event log", "event store"]
+description = "The permanent record of everything that happens, kept in the local file data/events.db. Every conversation is in it, so it is D.A.I.S.E.'s memory. Entries can be added but never changed or deleted."
+
+[[parts]]
+id = "mobray"
+name = "Mobray"
+aliases = ["mobray"]
+description = "The interrogator. It only asks questions: it challenges a conclusion that sounds too certain or has too little evidence, and never answers itself."
+
+[[parts]]
+id = "tinyprogrammer"
+name = "TinyProgrammer"
+aliases = ["tinyprogrammer", "tiny programmer"]
+description = "A companion program for the operator to watch. TinyProgrammer itself writes small Python programs and runs them, on its own."
+ports = [{ name = "web", port = 5000, protocol = "http", bind = "127.0.0.1" }]
+commands = [{ name = "status", command = "blackfong tiny status", mode = "read_only" }]
+notes = "It does not start by itself. Start it from the Workspace menu: Pop Outs, Start TinyProgrammer."
+
+[[parts]]
+id = "sentinel"
+name = "Sentinel"
+aliases = ["sentinel", "sentinel agent"]
+everyday_names = ["sentinel"]
+description = "A small agent for a Raspberry Pi 5. It reports the Pi's health, temperature and sensor readiness to the hub."
+commands = [{ name = "status", command = "blackfong sentinel status", mode = "read_only" }]
+
+[[parts]]
+id = "telegram"
+name = "the Telegram gateway"
+aliases = ["telegram gateway", "telegram bot"]
+description = "Lets the operator chat with D.A.I.S.E. through a private Telegram bot."
+commands = [{ name = "start", command = "blackfong telegram start", mode = "long_running" }]

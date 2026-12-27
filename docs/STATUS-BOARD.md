@@ -5,7 +5,7 @@ comes next. Update it at the end of each pass. **D.A.I.S.E. reads this file live
 her to know. The detailed engineering record is still
 [`obeos-setpoint-plan.md`](obeos-setpoint-plan.md). This board sits on top of it.
 
-_Last reviewed: 2026-12-26 (Pass 2 and the glasses work are live; Pass 3 has learning and recall of past conversations)._
+_Last reviewed: 2026-12-26 (Pass 2, the glasses work, learning and recall are live; the system map is built, in review)._
 
 ---
 
@@ -51,8 +51,8 @@ turns), the Bluetooth link dropped once with no known cause, and "look" does not
 
 ## Open threads, in priority order
 
-1. **Know the system (Pass 3).** Give D.A.I.S.E. one map of every component from `obeos_ecosystem.toml`, so she can answer
-   from the whole of O.B.E.O.S. and not only from its documents.
+1. **Speed of her answers (Pass 3).** Answers now start in about 8-20 s when a question needs memory, a document or the
+   system map. The target is 5 s. Compare models and trim what each question sends her (step 6).
 2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
    folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
 3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
@@ -65,7 +65,11 @@ turns), the Bluetooth link dropped once with no known cause, and "look" does not
    upstreamed in EarthGlass.
 7. **Installer.** Kubuntu 24.04 is `boot_untested`, with no ISO built yet.
 8. **Version mismatch.** `pyproject` says 0.1.0 and the docs say v0.9 RC. Pick one before tagging.
-9. **`CLAUDE.md` is stale.** It still names `gemma4-heretic`/llama.cpp as the live model, but the route
+9. **The EarthGlass command is not installed on BLACKFONG.** The map lists `earthglass serve`, but `.venv` has no
+    `earthglass` program. The other five built projects have theirs.
+10. **`tools/start-legion-hub.ps1` and `install-legion-autostart.ps1` still open port 8080 to the whole network.** The guide
+    now says not to use them on BLACKFONG. Make them loopback-only or remove them.
+11. **`CLAUDE.md` is stale.** It still names `gemma4-heretic`/llama.cpp as the live model, but the route
     is Ollama `llama3.2:3b`.
 
 ## Things that cause confusion (rest of Pass 1)
@@ -146,8 +150,15 @@ The model itself never changes from being used. What grows is her memory, so tha
      seconds longer to start, and the small model can still embroider around a correct quote.
 3. **Tidy the search index.** Library files and test entries there get in the way of document search. This is the index
    only, never the conversations (needs the operator's OK; back up first).
-4. **Know the system.** One map of every component from `obeos_ecosystem.toml`, plus the chosen project folders,
-   read-only and refreshed when files change. Keys, tokens and personal folders stay out unless added by name.
+4. **Know the system. Built 2026-12-26** (`component_map.py`). `obeos_ecosystem.toml` now lists the 8 projects and the 13
+   built-in parts, and she reads it live. When a question names a part, describes one or asks for the whole list, she gets
+   just the lines that answer it, plus a passage from that project's own README or `docs/` for finer points. No other file
+   in the project folders is opened. To teach her about a part, edit its entry in plain, everyday words.
+   - Checked with `tools/system_quiz.py` on a copy of the real data: she was given the right facts for 4 of 20 set
+     questions before and 20 of 20 after. Her real replies scored 19 of 20 (goal 17). On 12 fresh questions, read by hand,
+     10 were right; the two wrong ones were then fixed and rechecked.
+   - It records what each part is, not whether it is running now, and she is told so. Live health is Pass 5.
+   - Limits: the small model can still garble a detail it was given correctly.
 5. **Show and correct it.** A page that lists what she remembers, with delete and edit. (Chat commands work already.)
 6. **Choose her brain.** Compare `llama3.2:3b` with a larger local model on the same questions, and make the model an
    explicit setting. A hosted model is a separate decision, because conversations would leave this computer.

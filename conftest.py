@@ -44,7 +44,11 @@ def _no_live_project_docs(monkeypatch, tmp_path_factory):
     """Keep replies under test independent of what the status board says today."""
     from blackfong_ecosystem.project_docs import project_docs
 
-    monkeypatch.setattr(project_docs, "root", tmp_path_factory.getbasetemp() / "no-project-docs")
+    from blackfong_ecosystem.component_map import component_map
+
+    nowhere = tmp_path_factory.getbasetemp() / "no-project-docs"
+    monkeypatch.setattr(project_docs, "root", nowhere)
+    monkeypatch.setattr(component_map, "root", nowhere)
 
 
 @pytest.fixture(autouse=True)
