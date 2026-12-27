@@ -50,10 +50,12 @@ if ($Uninstall) {
 }
 
 if ($Install) {
-    $argList = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    # Not powershell.exe directly: Windows Terminal opens a window for it even with -WindowStyle Hidden, and
+    # closing that window ends this script.
+    $argList = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($HubPort -ne 8088) { $argList += " -HubPort $HubPort" }
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argList -WorkingDirectory $RepoRoot
+    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument $argList -WorkingDirectory $RepoRoot
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $user
     # Watchdog: starts this script again if it ever dies. IgnoreNew makes it a no-op while the script runs.
     $every5 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
@@ -77,11 +79,11 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 function Write-HubLog([string]$Message) {
     $line = "{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $Message
-    Write-Host $line
     # Never fatal: a reader can hold the log for a moment.
     for ($i = 0; $i -lt 10; $i++) {
-        try { [System.IO.File]::AppendAllText($LogFile, "$line`r`n"); return } catch { Start-Sleep -Milliseconds 250 }
+        try { [System.IO.File]::AppendAllText($LogFile, "$line`r`n"); break } catch { Start-Sleep -Milliseconds 250 }
     }
+    Write-Host $line  # last, because there is no console once the task has been stopped
 }
 
 function Test-Hub {
@@ -111,8 +113,14 @@ function Start-Hub {
     return $process
 }
 
+# The scheduled task runs this under `conhost --headless`. When the task is stopped, only conhost ends.
+$launcherId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+$script:Launcher = Get-Process -Id $launcherId -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "conhost" }
+if ($script:Launcher) { $null = $script:Launcher.Handle }
+function Test-TaskStopped { return [bool]($script:Launcher -and $script:Launcher.HasExited) }
+
 $mutex = New-Object System.Threading.Mutex($false, "Local\OBEOS-Hub-$HubPort")
-try { $first = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $first = $true }
+try { $first = $mutex.WaitOne(30000) } catch [System.Threading.AbandonedMutexException] { $first = $true }
 if (-not $first) {
     Write-HubLog "another hub_server.ps1 already looks after port $HubPort - exiting"
     exit 0
@@ -123,7 +131,7 @@ $ErrorActionPreference = "Continue"
 Write-HubLog "hub_server starting (repo: $RepoRoot, port $HubPort)"
 $pause = 3
 $waitingFor = $null
-while ($true) {
+while (-not (Test-TaskStopped)) {
     $owner = Get-PortOwner
     if ($owner) {
         if ($owner -ne $waitingFor) { Write-HubLog "port $HubPort is held by process $owner, which this script did not start - waiting for it to end" }
@@ -138,6 +146,7 @@ while ($true) {
         Write-HubLog "started hub (PID $($hub.Id))"
         $lastAnswer = $null
         while (-not $hub.WaitForExit(15000)) {
+            if (Test-TaskStopped) { break }
             if (Test-Hub) {
                 if (-not $lastAnswer) { Write-HubLog "hub answering after $([int]((Get-Date) - $started).TotalSeconds)s" }
                 $lastAnswer = Get-Date
@@ -151,6 +160,7 @@ while ($true) {
                 & taskkill.exe /PID $hub.Id /T /F | Out-Null
             }
         }
+        if (Test-TaskStopped) { break }
         $code = $hub.ExitCode
     } catch {
         $code = "none: $($_.Exception.Message)"
@@ -161,3 +171,4 @@ while ($true) {
     Write-HubLog "hub ended (code $code) after ${ranFor}s - starting it again in ${pause}s"
     Start-Sleep -Seconds $pause
 }
+Write-HubLog "task stopped - the hub keeps running, but nothing restarts it until the task runs again"

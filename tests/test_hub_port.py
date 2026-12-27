@@ -60,3 +60,10 @@ def test_only_the_hub_script_starts_the_hub():
     tools = REPOSITORY / "tools"
     assert starts_a_hub.search((tools / "hub_server.ps1").read_text(encoding="utf-8"))
     assert not starts_a_hub.search((tools / "frame_server.ps1").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("script", ["hub_server.ps1", "frame_server.ps1"])
+def test_background_tasks_open_no_window(script):
+    """Windows Terminal shows a window for powershell.exe, and closing it ended the script."""
+    text = (REPOSITORY / "tools" / script).read_text(encoding="utf-8")
+    assert '-Execute "$env:SystemRoot\\System32\\conhost.exe"' in text and "--headless powershell.exe" in text
