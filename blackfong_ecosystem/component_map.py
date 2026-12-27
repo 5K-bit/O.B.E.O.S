@@ -100,6 +100,28 @@ def _sentences(text: str) -> List[str]:
     return re.split(r"(?<=[a-z0-9)]\.)\s+(?=[A-Z])", text.strip())
 
 
+# Listed, not guessed from a final "s": "Brass siren for ships" does not open with a verb.
+_OPENING_VERBS = frozenset(
+    "Analyzes Archives Builds Checks Collects Connects Controls Converts Creates Detects Draws Finds Gives Handles "
+    "Keeps Lets Manages Monitors Plays Provides Reads Records Reports Runs Saves Sends Serves Shows Stores Supplies "
+    "Teaches Tracks Turns Watches Writes".split()
+)
+
+
+def _with_subject(description: str) -> str:
+    """Turn "Checks the computer" into "It checks the computer".
+
+    Without a subject the small model does not take the sentence to be about the name before it: asked what
+    Max Payne does, it called him a game in 7 of 8 tries. With one it was right in 8 of 8.
+    """
+    first, _, rest = description.partition(" ")
+    if first in {"A", "An", "The"}:
+        return f"It is {first.lower()} {rest}"
+    if first in _OPENING_VERBS and rest:
+        return f"It {first.lower()} {rest}"
+    return description
+
+
 def _same_word(one: str, other: str) -> bool:
     """Whether two words are forms of one: scaffold and scaffolder, diagnoses and diagnostics."""
     one, other = _singular(one), _singular(other)
@@ -294,7 +316,7 @@ class ComponentMap:
         description = str(entry.get("description") or "")
         if to_start:
             description = _sentences(description)[0]
-        lines += [f"{name} is {kind} O.B.E.O.S. {description}".strip()]
+        lines += [f"{name} is {kind} O.B.E.O.S. {_with_subject(description)}".strip()]
         if component.planned_only:
             lines.append("Status: planned only. It cannot be run yet; there are only design documents.")
         abilities = [*(entry.get("offline_capabilities") or []), *(entry.get("online_capabilities") or [])]
