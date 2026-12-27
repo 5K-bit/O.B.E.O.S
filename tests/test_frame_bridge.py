@@ -420,7 +420,7 @@ def test_frame_bridge_skips_model_warm_up_unless_enabled(monkeypatch):
     asyncio.run(service._warm_up())
 
     assert loads[0] == "whisper"
-    assert loads[1][0] == ["api", "chat"] and loads[1][1]["keep_alive"] == "30m"
+    assert loads[1][0] == ["api", "chat"] and loads[1][1]["keep_alive"].startswith("-")
     # Same load settings as a real D.A.I.S.E turn, or Ollama reloads the model on the first question.
     from blackfong_ecosystem.model_routing import backend_options_for_context
 

@@ -184,6 +184,8 @@ class ChatSettings:
     # Measured on that ThinkPad: all 8 threads read a prompt about 40% faster than Ollama's own choice.
     # 0 leaves the number to Ollama.
     daise_num_thread: int = 0
+    # A negative time keeps her model in memory for good. Loading it again takes about 20 s.
+    daise_keep_alive: str = "-1m"
     # Small-display turns (requests carrying reply_char_budget, e.g. Brilliant Frame) are short by
     # construction, so they use a smaller model first, with daise_model as fallback. Empty disables.
     display_model: str = "llama3.2:3b"
@@ -385,6 +387,7 @@ class ChatSettings:
             daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "2048")),
             daise_num_ctx=int(os.getenv("BLACKFONG_DAISE_NUM_CTX", "8192")),
             daise_num_gpu=int(os.getenv("BLACKFONG_DAISE_NUM_GPU", "0")),
+            daise_keep_alive=os.getenv("BLACKFONG_DAISE_KEEP_ALIVE", "").strip() or "-1m",
             daise_num_thread=int(os.getenv("BLACKFONG_DAISE_NUM_THREAD") or _small_processor_threads()),
             display_model=os.getenv("BLACKFONG_DISPLAY_MODEL", "llama3.2:3b").strip(),
             earth_explanation_model=os.getenv("BLACKFONG_EARTH_EXPLANATION_MODEL", "gemma3:1b-it-qat"),

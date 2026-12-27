@@ -142,6 +142,31 @@ def test_every_request_loads_her_model_the_same_way(posted, monkeypatch):
     loads = [{k: p["options"].get(k) for k in ("num_ctx", "num_gpu", "num_thread")} for p in posted]
     assert len(loads) == 4
     assert loads == [{"num_ctx": turn["num_ctx"], "num_gpu": turn["num_gpu"], "num_thread": 6}] * 4
+    # Each request restarts the unloading timer, so one short time would unload her model for everybody.
+    assert {p["keep_alive"] for p in posted} == {settings.daise_keep_alive}
+
+
+def test_her_model_is_loaded_again_only_when_it_is_gone(monkeypatch):
+    answers = iter([True, None, False, True])  # loaded, Ollama not answering, unloaded, loaded
+    warmed = []
+
+    class Stop:
+        waits = 0
+
+        def wait(self, _seconds):
+            self.waits += 1
+            return self.waits > 4
+
+    monkeypatch.setattr(backend_warmup, "selected_model_is_loaded", lambda: next(answers))
+    monkeypatch.setattr(backend_warmup, "warm_selected_model", lambda: warmed.append(True))
+    settings = dataclasses.replace(ChatSettings.from_env(), daise_backend="ollama", daise_keep_alive="-1m")
+    monkeypatch.setattr(backend_warmup, "chat_settings", settings)
+    backend_warmup.keep_selected_model_loaded(Stop())
+    assert warmed == [True]
+
+    monkeypatch.setattr(backend_warmup, "chat_settings", dataclasses.replace(settings, daise_keep_alive="30m"))
+    backend_warmup.keep_selected_model_loaded(Stop())  # a chosen time is respected
+    assert warmed == [True]
 
 
 def test_sorting_memories_reads_the_question_once(memory, monkeypatch):

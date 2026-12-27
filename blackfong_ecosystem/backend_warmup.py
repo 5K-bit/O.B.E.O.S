@@ -26,7 +26,6 @@ def warm_ollama_model(
 ) -> Dict[str, Any]:
     """Ping Ollama to load a model into memory."""
     target_model = model or chat_settings.model_for_agent("daise")
-    target_keep_alive = keep_alive or chat_settings.fast_keep_alive
     base_url = chat_settings.ollama_url.rstrip("/")
     options = {"num_predict": 1, "num_ctx": chat_settings.daise_num_ctx}
     use_daise_runtime = (
@@ -35,6 +34,9 @@ def warm_ollama_model(
     )
     if use_daise_runtime:
         options.update(chat_settings.daise_load_options())
+    target_keep_alive = keep_alive or (
+        chat_settings.daise_keep_alive if use_daise_runtime else chat_settings.fast_keep_alive
+    )
     messages = [{"role": "user", "content": "hi"}]
     if use_daise_runtime:
         # Read the static instructions now, so the first real turn finds them cached.
@@ -118,6 +120,30 @@ def warm_selected_model() -> Dict[str, Any]:
         return wait_for_local_model()
     return warm_ollama_model(model=chat_settings.model_for_agent("daise"),
                              timeout=chat_settings.ollama_timeout, operator_name=operator_name)
+
+
+def selected_model_is_loaded() -> Optional[bool]:
+    """Whether Ollama holds her model in memory, or None when Ollama does not answer."""
+    base_url = chat_settings.ollama_url.rstrip("/")
+    try:
+        with client_for(base_url, timeout=5.0) as client:
+            response = client.get(f"{base_url}/api/ps")
+            response.raise_for_status()
+            loaded = {str(item.get("name")) for item in response.json().get("models") or []}
+    except Exception:
+        return None
+    model = chat_settings.model_for_agent("daise")
+    return bool(loaded & {model, f"{model}:latest"})
+
+
+def keep_selected_model_loaded(stopped: threading.Event, *, every_seconds: float = 60.0) -> None:
+    """Load her model again when something else unloads it, such as a restart of Ollama."""
+    if chat_settings.daise_backend != "ollama" or not chat_settings.daise_keep_alive.startswith("-"):
+        return
+    while not stopped.wait(every_seconds):
+        if selected_model_is_loaded() is False:
+            logger.info("daise_model_unloaded reloading=%s", chat_settings.model_for_agent("daise"))
+            warm_selected_model()
 
 
 class BackendWarmupWorker:

@@ -53,9 +53,9 @@ turns), the Bluetooth link dropped once with no known cause, and "look" does not
 
 1. **Speed of her answers.** Short questions that need memory or the system map now start in about 3-4 s, down from
    7-11 s (2026-12-27). Still over the 5 s target: "how do I start it" questions, which need a longer map entry (about
-   8 s), long memories (6-7 s), a question asked the moment she finishes the last one (6-8 s, more after minutes of
-   nonstop use), and the first one after her model has unloaded (about 20 s). Next: keep the model loaded, shorten
-   the long map entries, and compare models (step 6).
+   8 s), long memories (6-7 s), and a question asked the moment she finishes the last one (6-8 s, more after minutes of
+   nonstop use). Her model now stays loaded, so a quiet spell no longer costs 20 s. Next: shorten the long map
+   entries, and compare models (step 6).
 2. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
    them read `BLACKFONG_HUD_PORT` (Pass 4).
 3. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
