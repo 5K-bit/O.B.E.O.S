@@ -46,11 +46,13 @@ if ($Uninstall) {
 }
 
 if ($Install) {
-    $argList = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    # Not powershell.exe directly: Windows Terminal opens a window for it even with -WindowStyle Hidden, and
+    # closing that window ends this script.
+    $argList = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($Hub) { $argList += " -Hub `"$Hub`"" }
     if ($FrameName) { $argList += " -FrameName `"$FrameName`"" }
     if ($HubPort -ne 8088) { $argList += " -HubPort $HubPort" }
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argList -WorkingDirectory $RepoRoot
+    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument $argList -WorkingDirectory $RepoRoot
     # At logon of this user: Bluetooth LE via WinRT needs the interactive user session.
     $logon = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
     # Watchdog: re-launch every 5 min if the supervisor ever dies (IgnoreNew makes this a no-op while it runs).
@@ -102,13 +104,19 @@ function Test-Hub([string]$Url) {
     } catch { return $false }
 }
 
+# The scheduled task runs this under `conhost --headless`. When the task is stopped, only conhost ends.
+$launcherId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+$script:Launcher = Get-Process -Id $launcherId -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "conhost" }
+if ($script:Launcher) { $null = $script:Launcher.Handle }
+function Test-TaskStopped { return [bool]($script:Launcher -and $script:Launcher.HasExited) }
+
 Set-Location $RepoRoot
 # From here on this is a long-running supervisor: errors are logged and retried, never fatal.
 $ErrorActionPreference = "Continue"
 $backoff = 5
 Write-FrameLog "frame_server starting (repo: $RepoRoot)"
 
-while ($true) {
+while (-not (Test-TaskStopped)) {
     $hubUrl = Resolve-Hub
     if (-not (Test-Hub $hubUrl)) {
         Write-FrameLog "hub not answering at $hubUrl - retry in ${backoff}s"
@@ -130,7 +138,9 @@ while ($true) {
             $proc = Start-Process -FilePath "python" -ArgumentList $quoted -WorkingDirectory $RepoRoot -WindowStyle Hidden `
                 -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
             $null = $proc.Handle  # PS 5.1: without an early handle, ExitCode reads back empty
-            $proc.WaitForExit()
+            while (-not $proc.WaitForExit(5000)) {
+                if (Test-TaskStopped) { & taskkill.exe /PID $proc.Id /T /F | Out-Null }
+            }
             $code = $proc.ExitCode
         } catch {
             Write-FrameLog "could not start bridge: $($_.Exception.Message)"
@@ -148,3 +158,4 @@ while ($true) {
     Start-Sleep -Seconds $backoff
     $backoff = [Math]::Min($MaxBackoffSeconds, $backoff * 2)
 }
+Write-FrameLog "task stopped"

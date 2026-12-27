@@ -18,7 +18,7 @@ Current automated status for the stabilization branch: **PASS**. Ubuntu, Windows
 - KDE Plasma + SDDM are present; XFCE/Xubuntu are absent from the shipping session.
 - Blackfong Workspace, Thoughtglass, DAISE, Event API and MaxPayne health aggregation start on the installed guest.
 - Nightwatch publishes a task event through Event Contract v1 and the event appears in the OBEOS event spine.
-- 3000 publishes a bounded synthetic/safe test event without requiring a real camera for acceptance.
+- 3000 publishes a bounded synthetic/safe test event without requiring a real camera for acceptance. Run `3000 publish-test` with `OBEOS_EVENT_URL` set; exit 0 means the Event API accepted it. Record the printed `event_id` and find it in the OBEOS event spine.
 - Telegram/cloud private deployment smoke test passes.
 - Legion/Thoughtglass client can read system state over the existing private path.
 
