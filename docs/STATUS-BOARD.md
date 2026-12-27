@@ -31,7 +31,7 @@ not, it goes in the parking lot.
 | Setpoint + Frame follow-up work | **Merged** 2026-12-26 (PR #20) |
 | Parked for Pass 2 | Short-follow-up context experiment (skipped memories/continuity for "what do you mean by that?"). It broke 14 tests and dropped all continuity, so it was reverted. Kept as `obeos-wip-backups/pass2-experiment-short-followup-context.patch` |
 | Git identity | The repo-local `Codex <codex@local>` override is removed. Commits now use `5K` |
-| Hub exposure | **Live since 2026-12-25.** One hub on **127.0.0.1:8088**; Tailscale `:8443` forwards to it (200), and the LAN address refuses connections. The **LegionHUD** scheduled task owns the hub (`Documents/Codex/2026-09-07/ar/outputs/local-services/supervise.ps1`, backup `.bak-2026-12-25-lan8080`). A Legion kiosk must now use the Tailscale URL |
+| Hub exposure | **Live since 2026-12-25.** One hub on **127.0.0.1:8088**; Tailscale `:8443` forwards to it (200), and the LAN address refuses connections. The **OBEOS Hub** scheduled task (`tools/hub_server.ps1`) is its only starter since 2026-12-27. The old **LegionHUD** task is disabled and kept as a fallback; `hub_server.ps1 -Uninstall` brings it back. A Legion kiosk must now use the Tailscale URL |
 | PR #18 test-suite hygiene | **Merged** 2026-12-20 |
 | Old October clone `C:\Users\New User\O.B.E.O.S` | Nothing on the machine uses it. Its unique edits are saved in `obeos-wip-backups/old-clone-oct-*`. Still on disk (it also hosts the `obeos-evidence` worktree) |
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
@@ -53,23 +53,21 @@ turns), the Bluetooth link dropped once with no known cause, and "look" does not
 
 1. **Speed of her answers (Pass 3).** Answers now start in about 8-20 s when a question needs memory, a document or the
    system map. The target is 5 s. Compare models and trim what each question sends her (step 6).
-2. **Bring the hub's supervisor into this repo.** LegionHUD starts the hub from a script in a Codex output
-   folder, and `frame_server.ps1` starts one only if none is running. One owner, in version control.
-3. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
+2. **Desktop "Open HUD" buttons** hard-code `127.0.0.1:8080`, which opens EarthGlass on BLACKFONG. Make
    them read `BLACKFONG_HUD_PORT` (Pass 4).
-4. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
-   LegionHUD-started hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
-5. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
+3. **The Frame bridge runs on system Python 3.11**, because `frame_server.ps1` calls bare `python` (the
+   hub uses `.venv`). Point it at `.venv\Scripts\python.exe`.
+4. **Event backbone.** EventStore → query → Thoughtglass works end to end. The SQLite queue is a
    compatibility ledger with no consumer.
-6. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
+5. **EarthGlass local patch** (`obeos-earth/src/App.tsx` polling fix) is still only on this machine. Get it
    upstreamed in EarthGlass.
-7. **Installer.** Kubuntu 24.04 is `boot_untested`, with no ISO built yet.
-8. **Version mismatch.** `pyproject` says 0.1.0 and the docs say v0.9 RC. Pick one before tagging.
-9. **The EarthGlass command is not installed on BLACKFONG.** The map lists `earthglass serve`, but `.venv` has no
+6. **Installer.** Kubuntu 24.04 is `boot_untested`, with no ISO built yet.
+7. **Version mismatch.** `pyproject` says 0.1.0 and the docs say v0.9 RC. Pick one before tagging.
+8. **The EarthGlass command is not installed on BLACKFONG.** The map lists `earthglass serve`, but `.venv` has no
     `earthglass` program. The other five built projects have theirs.
-10. **`tools/start-legion-hub.ps1` and `install-legion-autostart.ps1` still open port 8080 to the whole network.** The guide
+9. **`tools/start-legion-hub.ps1` and `install-legion-autostart.ps1` still open port 8080 to the whole network.** The guide
     now says not to use them on BLACKFONG. Make them loopback-only or remove them.
-11. **`CLAUDE.md` is stale.** It still names `gemma4-heretic`/llama.cpp as the live model, but the route
+10. **`CLAUDE.md` is stale.** It still names `gemma4-heretic`/llama.cpp as the live model, but the route
     is Ollama `llama3.2:3b`.
 
 ## Things that cause confusion (rest of Pass 1)

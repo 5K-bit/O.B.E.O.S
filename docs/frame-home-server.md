@@ -25,16 +25,7 @@ D.A.I.S.E replies, notifications and cognition faults from the hub are pushed to
 The scheduled task **OBEOS Frame Bridge** starts `tools\frame_server.ps1` at logon. It reconnects with
 backoff (5 s up to 60 s) when the glasses sleep, go out of range, or Bluetooth is off.
 
-It also keeps the hub up, checking it every 15 s even while the glasses are connected:
-
-- **No hub running:** it starts `blackfong hud` on 127.0.0.1:8088, loopback only (measured: back in about 34 s).
-- **A hub it started stops answering for 3 minutes:** it restarts that hub.
-- **A hub started some other way:** it never kills it, and only logs that it isn't answering. On BLACKFONG the
-  `Local Services - LegionHUD` task normally starts the hub, so its `supervise.ps1` must use the same address
-  (127.0.0.1:8088). If the two disagree, the bridge can't connect.
-
-Hub output goes to `data\logs\hud.out.log` and `hud.err.log`, with the previous run kept as `*.prev.log`.
-Pass `-NoHub` to manage the hub yourself.
+It never starts the hub. If the hub is down, the bridge waits and connects when it is back.
 
 When you tap to talk, the lens shows "Mic starting", then "Speak now" once the mic is actually recording.
 Start talking at "Speak now", or the first word is lost. On connect, the bridge loads Whisper and wakes the
@@ -57,14 +48,31 @@ Install or remove the task with `-Install` or `-Uninstall` (`-Install` keeps any
 
 One-off commands: `blackfong frame send-text "hello"`, `blackfong frame capture`, `blackfong frame status`.
 
-## Restarting the hub
+## The hub has one starter
 
-End the hub's process. Its supervisor (the `Local Services - LegionHUD` task) starts a new one about 10 seconds
-later, and the glasses bridge reconnects by itself. In PowerShell:
+The scheduled task **OBEOS Hub** runs `tools\hub_server.ps1`, the only thing that starts the hub. It starts
+the hub at logon on 127.0.0.1:8088 (loopback only) and again a few seconds after it ends. It replaces a hub
+that stops answering for 5 minutes, or that gives no first answer within 15 minutes of starting.
+
+The hub also refuses to start when its port is taken, so a second copy cannot run by accident. Two used to:
+on 2026-12-27 a slow boot led both this bridge and the old LegionHUD task to start one, and Windows let them
+share the port.
+
+Install it once. This also disables the old `Local Services - LegionHUD` task, which is kept so that
+`-Uninstall` can bring it back:
+
+```powershell
+.\tools\hub_server.ps1 -Install
+```
+
+To restart the hub, end its process. It is back in about 15 seconds, and the glasses reconnect by themselves:
 
 ```powershell
 Stop-Process -Id (Get-NetTCPConnection -LocalPort 8088 -State Listen).OwningProcess
 ```
+
+What it has been doing is in `data\logs\hub_server.log`. The hub's own output is in `hud.out.log` and
+`hud.err.log`, with the previous run kept as `*.prev.log`.
 
 ## Reaching it from your devices (Tailscale only)
 
@@ -139,7 +147,7 @@ is not based on what the camera saw.
 ## Gotchas
 
 - **The hub is loopback-only on port 8088.** EarthGlass's Docker web container holds `127.0.0.1:8080`, and
-  `tailscale serve` can't proxy to the machine's own Tailscale IP (502). So `frame_server.ps1` runs the hub on
+  `tailscale serve` can't proxy to the machine's own Tailscale IP (502). So `hub_server.ps1` runs the hub on
   `127.0.0.1:8088`, and `:8443` is `tailscale serve --bg --https=8443 http://127.0.0.1:8088`. Nothing listens on
   the LAN. The desktop "Open HUD" buttons still open `127.0.0.1:8080` (EarthGlass) on this machine; that's
   tracked on the status board.

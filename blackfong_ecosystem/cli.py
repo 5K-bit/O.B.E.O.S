@@ -406,6 +406,13 @@ def hud_command(host: str, port: int, open_browser: bool) -> None:
     """
     Start the Thoughtglass HUD secondary cockpit.
     """
+    from .hub_port import PortTaken, reserve_port
+
+    try:
+        reservation = reserve_port(host, port)
+    except PortTaken as exc:
+        raise click.ClickException(str(exc)) from exc
+
     from .operational_interfaces import AdminControls, SessionExplorer, WebDashboard
 
     dashboard = WebDashboard(host=host, port=port)
@@ -428,7 +435,7 @@ def hud_command(host: str, port: int, open_browser: bool) -> None:
     click.echo()
 
     try:
-        dashboard.start_dashboard(open_browser=open_browser)
+        dashboard.start_dashboard(open_browser=open_browser, before_serving=reservation.close)
     except KeyboardInterrupt:
         click.echo("\nShutting down Thoughtglass HUD...")
     finally:
