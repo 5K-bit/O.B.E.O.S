@@ -93,6 +93,10 @@ jobs:
       - name: 3000
         working-directory: 3000-main
         run: python -m pip install -e '.[dev]' && python -m pytest -q
+      - name: 3000 has the health command OBEOS runs
+        # obeos_ecosystem.toml calls it. A pin moved back to 0.1.0 by accident went unnoticed without this.
+        working-directory: 3000-main
+        run: 3000 health
       - name: QuietDrop
         working-directory: QuietDrop
         run: python -m pip install -e '.[dev]' && python -m pytest -q
