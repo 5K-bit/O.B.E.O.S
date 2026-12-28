@@ -215,8 +215,9 @@ def test_the_cloud_hub_leaves_it_to_its_own_container():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")
-def test_windows_powershell_can_read_the_hub_script():
-    script = REPOSITORY / "tools" / "hub_server.ps1"
+@pytest.mark.parametrize("name", ["hub_server.ps1", "install-sync-command.ps1"])
+def test_windows_powershell_can_read_the_script(name):
+    script = REPOSITORY / "tools" / name
     command = (
         "$errors = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile("
         f"'{script}', [ref]$null, [ref]$errors); $errors | ForEach-Object {{ $_.Message }}; exit $errors.Count"
