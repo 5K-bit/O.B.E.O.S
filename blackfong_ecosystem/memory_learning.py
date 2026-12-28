@@ -22,6 +22,7 @@ from .config import chat_settings
 from .events import Event
 from .http_clients import client_for
 from .memory_retrieval import subject_words
+from .model_routing import active_daise_model
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ def label_statement(text: str, client: httpx.Client) -> Dict[str, Any]:
     response = client.post(
         f"{chat_settings.ollama_url.rstrip('/')}/api/chat",
         json={
-            "model": chat_settings.model_for_agent("daise"),
+            "model": active_daise_model(),
             "messages": messages,
             "stream": False,
             "format": _SCHEMA,

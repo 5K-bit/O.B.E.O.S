@@ -90,6 +90,9 @@ AGENT_MEMORY_PROFILES: Dict[str, Dict[str, Any]] = {
 }
 
 
+# Kept in blocks, so 48 to 95 messages.
+CHAT_TRANSCRIPT_WINDOW = 48
+
 SESSION_MESSAGE_TYPES = ("agent_query", "agent_response", "operator_action_result")
 
 
@@ -485,10 +488,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             recent_event_limit = min(recent_event_limit, 2)
             prompt_budget_tokens = prompt_budget_tokens or chat_settings.fast_prompt_budget_tokens
         elif resolved_retrieval_profile in {"standard", "architecture"}:
-            transcript_limit = min(
-                transcript_limit,
-                6 if resolved_retrieval_profile == "standard" else 10,
-            )
+            # Six messages lost the start of any real conversation. The prompt's token budget trims further.
+            transcript_limit = max(transcript_limit, CHAT_TRANSCRIPT_WINDOW) if (
+                resolved_retrieval_profile == "standard"
+            ) else min(transcript_limit, 10)
             memory_limit = min(memory_limit, chat_settings.standard_global_memory_limit)
             summary_limit = min(summary_limit, 3)
             recent_event_limit = min(recent_event_limit, 4)
@@ -5507,6 +5510,14 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             profile_lines.append(f"- Preferred operator name: {profile['preferred_name']}")
         if profile.get("operator_role"):
             profile_lines.append(f"- Operator role: {profile['operator_role']}")
+        if retrieval_profile == "standard":
+            # Labels made from old messages, sometimes only "hey". Useful when asked about, a distraction otherwise.
+            asked_about = subject_words(query)
+            wants_work = bool(re.search(r"\bwork(?:ing)? on\b|\bleave off\b|\bleft off\b|\bcurrent task\b|\bprojects?\b", query, re.IGNORECASE))
+            profile["active_work"] = [
+                item for item in profile.get("active_work") or []
+                if subject_words(str(item)) and (wants_work or asked_about & subject_words(str(item)))
+            ]
         if profile.get("active_work"):
             profile_lines.append(
                 "- Active work: " + "; ".join(str(item) for item in list(profile.get("active_work") or [])[:3])

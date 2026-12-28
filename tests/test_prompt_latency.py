@@ -11,7 +11,7 @@ from blackfong_ecosystem import backend_warmup, chat_backends, memory_learning, 
 from blackfong_ecosystem.chat_backends import OllamaChatBackend, fold_turn_notes
 from blackfong_ecosystem.config import ChatSettings
 from blackfong_ecosystem.conversation_memory import ConversationMemoryService
-from blackfong_ecosystem.daise_identity import CHAT_SYSTEM_PROMPT
+from blackfong_ecosystem.daise_identity import chat_system_prompt
 from blackfong_ecosystem.memory_retrieval import is_on_subject, subject_words
 from blackfong_ecosystem.project_docs import word_pattern
 from blackfong_ecosystem.storage import EventStore, NullVectorStore
@@ -179,7 +179,7 @@ def test_sorting_memories_reads_the_question_once(memory, monkeypatch):
 
 def test_warmup_reads_the_same_instructions_a_real_turn_sends(posted):
     assert backend_warmup.warm_selected_model()["status"] == "ready"
-    assert posted[0]["messages"][0] == _message("system", CHAT_SYSTEM_PROMPT)
+    assert posted[0]["messages"][0] == _message("system", chat_system_prompt())
 
 
 def test_default_ollama_address_skips_the_windows_ipv6_lookup():

@@ -40,6 +40,8 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 
 # Raw transcript messages kept for quick-mode turns (still token-budgeted).
 QUICK_TRANSCRIPT_FLOOR = 6
+# How many old messages leave a long conversation at once.
+HISTORY_BLOCK = 16
 
 _PROMPT_CONTEXT_SECTION = re.compile(
     r"^(?P<title>Retrieval profile|What you remember|Bounded retrieval context|Operator profile|"
@@ -427,11 +429,9 @@ class JARVISAgent(Agent):
                 metadata["response_complete"] = False
             metadata.setdefault("response_path", "live_model")
             if stream_callback is not None and hasattr(chat_backend, "prime_next_turn"):
-                next_window = (context.get("memory_context", {}).get("memory_profile") or {}).get("next_transcript_window")
                 chat_backend.prime_next_turn(
                     messages, user_input, backend_result.text,
-                    # The window counts the operator's next message, which is not history yet.
-                    keep_history=int(next_window) - 1 if next_window else None,
+                    keep_history=self._next_history_length(user_input, backend_result.text, context),
                     **backend_options,
                 )
             metadata.setdefault("health_forced_fallback", False)
@@ -526,6 +526,21 @@ class JARVISAgent(Agent):
             "metadata": metadata,
             "backend_error": backend_error,
         }
+
+    @staticmethod
+    def _next_history_length(user_input: str, reply: str, context: Dict[str, Any]) -> Optional[int]:
+        """How many messages the next prompt will keep, so dropping old ones is read ahead of time too."""
+        profile = (context.get("memory_context") or {}).get("memory_profile") or {}
+        upcoming = [
+            *(context.get("_transcript_window") or []),
+            {"role": "user", "text": user_input},
+            {"role": "assistant", "text": reply},
+        ]
+        if profile.get("next_transcript_window"):
+            # The window counts the operator's next message, which is not history yet.
+            upcoming = upcoming[-(int(profile["next_transcript_window"]) - 1):]
+        capacity = int(getattr(chat_settings, "daise_num_ctx", 8192) or 8192)
+        return len(recent_history(upcoming, capacity // 2, block=HISTORY_BLOCK)) or None
 
     def _effective_generation_mode(self, user_input: str, context: Dict[str, Any]) -> str:
         """Honor the selected generation lane instead of silently downgrading it."""
@@ -1119,7 +1134,9 @@ class JARVISAgent(Agent):
             session_messages[-QUICK_TRANSCRIPT_FLOOR:] if prompt_mode.startswith("quick") else session_messages,
             current_input=user_input,
         )
-        guidance_text = str(grounded_conversation.get("answer") or "").strip()
+        # The templated "overall situation" answer is for when no model is available. Shown to the model it
+        # turned "steak or chicken?" into a report on HUD notifications, so only its kind is used here.
+        guidance_text = ""
         guidance_kind = str(grounded_conversation.get("kind") or "").strip()
         # With the real exchange in the transcript, a templated recap of it is redundant and often
         # garbled, and verified facts for this turn already answer what the template would.
@@ -1131,7 +1148,7 @@ class JARVISAgent(Agent):
         if has_history:
             prompt_context = re.sub(r"(?m)^- Last stable assistant context:.*\n?", "", prompt_context)
             prompt_context = re.sub(r"(?m)^Conversation continuity:\n(?=\n|\Z)", "", prompt_context)
-        compact_stance = bool(guidance_text)
+        compact_stance = False
         if (has_history and guidance_kind == "followup") or str(
             (context.get("runtime_truth") or {}).get("response") or ""
         ).strip():
@@ -1141,7 +1158,11 @@ class JARVISAgent(Agent):
             prompt_context=prompt_context,
             guidance_kind=guidance_kind,
         )
-        omitted_prompt_sections: set[str] = set()
+        # Advice about how to talk belongs in the system prompt; next to the message it becomes the subject.
+        omitted_prompt_sections: set[str] = {"Conversational stance"}
+        if has_history:
+            # Clipped recaps of messages she can already read in full.
+            omitted_prompt_sections.update({"Session summaries", "Conversation continuity"})
         if _reply_char_budget(context):
             # On a lens these only echo the question and the hub's own log lines, at ~5 s of reading per
             # turn on this CPU. Memory, verified facts and the real exchange still reach the model.
@@ -1218,7 +1239,7 @@ class JARVISAgent(Agent):
                     flags=re.IGNORECASE | re.DOTALL,
                 )
                 continuity_body = " ".join(str((continuity_match.group("body") if continuity_match else "") or "").split()).strip()
-                if continuity_body:
+                if continuity_body and not has_history:
                     messages.append(
                         {
                             "role": "system",
@@ -1264,15 +1285,16 @@ class JARVISAgent(Agent):
                 messages.append(truth_message)
 
         context_capacity = int(getattr(chat_settings, "daise_num_ctx", 8192) or 8192)
-        output_reserve = int(getattr(chat_settings, "daise_num_predict", 2048) or 2048)
+        output_reserve = int(getattr(chat_settings, "daise_num_predict", 1024) or 1024)
         reserved = sum(estimated_tokens(item["content"]) for item in messages)
         history_budget = max(0, min(
-            context_capacity // 3,
+            context_capacity // 2,
             context_capacity - output_reserve - reserved - estimated_tokens(user_input) - 256,
         ))
         if transcript_messages and str(transcript_messages[-1].get("text", "")).strip() == user_input and transcript_messages[-1].get("role") == "user":
             transcript_messages = transcript_messages[:-1]
-        transcript_messages = recent_history(transcript_messages, history_budget)
+        context["_transcript_window"] = transcript_messages
+        transcript_messages = recent_history(transcript_messages, history_budget, block=HISTORY_BLOCK)
         history = []
         for message in transcript_messages:
             role = message.get("role", "user")

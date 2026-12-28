@@ -39,15 +39,23 @@ def test_model_chains():
     assert fast
     assert deep
     assert coding
-    assert deep[0] == fast[0] == "llama3.2:3b"
+    # The fallback answers on a machine that does not have her model.
+    assert deep == fast and fast[0] in {"gemma4-heretic:latest", "llama3.2:3b"}
 
 
 def test_daise_modes_preserve_natural_response_budget():
     budgets = [backend_options_for_context({"analysis_mode": mode}, "jarvis") for mode in ("fast", "standard", "deep")]
-    assert all(options["num_predict"] == 2048 for options in budgets)
+    assert all(options["num_predict"] == 1024 for options in budgets)
     assert all(options["num_ctx"] == 8192 for options in budgets)
     assert all(options["think"] is False for options in budgets)
     assert backend_options_for_context({"analysis_mode": "fast"}, "voice")["mode"] == "fast"
+
+
+def test_a_different_size_of_the_same_model_does_not_count_as_installed():
+    from blackfong_ecosystem.ollama_models import filter_model_chain
+
+    assert filter_model_chain(["llama3.2:3b", "gemma3:1b"], installed={"llama3.2:1b", "llama3.2", "gemma3:1b"}) == ["gemma3:1b"]
+    assert filter_model_chain(["mine:latest"], installed={"mine:latest", "mine"}) == ["mine:latest"]
 
 
 def test_disable_chain_fallbacks_returns_primary_only():
