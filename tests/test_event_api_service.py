@@ -32,7 +32,8 @@ def free_port() -> int:
     return port
 
 
-def wait_until(condition, seconds: float = 10) -> bool:
+def wait_until(condition, seconds: float = 60) -> bool:
+    """Generous, because making the two databases took over 10 seconds on a slow Windows runner."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if condition():
@@ -56,6 +57,7 @@ def keepers(tmp_path):
 
     yield make
     for keeper in made:
+        print(f"keeper on port {keeper.port}: {keeper.state}")  # pytest shows it when a test fails
         keeper.stop()
 
 
