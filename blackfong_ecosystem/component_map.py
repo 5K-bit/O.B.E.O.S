@@ -13,7 +13,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import paths
 from .ecosystem_manifest import (
@@ -22,7 +22,7 @@ from .ecosystem_manifest import (
     iter_ecosystem_projects,
     load_ecosystem_manifest,
 )
-from .project_docs import ProjectDocs, project_docs
+from .project_docs import ProjectDocs, project_docs, word_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,10 @@ _ASKS_WHICH = frozenset("which what whats list name show all every many".split()
 _ABOUT_THE_WORK = frozenset("working worked work focus priority next should finish finished today".split())
 # Which lines of an entry a question needs. Every extra line is slower to read and easier to get wrong.
 _ASKS_HOW = frozenset("start started run open launch use command commands how pair begin".split())
-_ASKS_WHERE = frozenset("port address url link where reach connect page website".split())
+_ASKS_WHERE = frozenset("port address url link where reach connect page website browser".split())
+_ASKS_TO_START = frozenset("start started run open launch begin restart".split())
+_ABOUT_STARTING = re.compile(r"\b(?:re)?(?:start|open|run|launch|install)", re.IGNORECASE)
+_ABOUT_REACHING = re.compile(r"\b(?:reach|address|port|browser|network|phone|http)", re.IGNORECASE)
 _ASKS_PERMISSION = frozenset("approval approve permission allowed need needs safe automatically itself".split())
 _ASKS_ABILITIES = frozenset("can able features feature abilities capabilities offline internet".split())
 _ASKS_IF_LIVE = frozenset("running up down online offline live status alive".split())
@@ -91,6 +94,32 @@ def _joined(name: str) -> str:
 
 def _singular(word: str) -> str:
     return word[:-1] if word.endswith("s") and len(word) > 3 and not word.endswith("ss") else word
+
+
+def _sentences(text: str) -> List[str]:
+    return re.split(r"(?<=[a-z0-9)]\.)\s+(?=[A-Z])", text.strip())
+
+
+# Listed, not guessed from a final "s": "Brass siren for ships" does not open with a verb.
+_OPENING_VERBS = frozenset(
+    "Analyzes Archives Builds Checks Collects Connects Controls Converts Creates Detects Draws Finds Gives Handles "
+    "Keeps Lets Manages Monitors Plays Provides Reads Records Reports Runs Saves Sends Serves Shows Stores Supplies "
+    "Teaches Tracks Turns Watches Writes".split()
+)
+
+
+def _with_subject(description: str) -> str:
+    """Turn "Checks the computer" into "It checks the computer".
+
+    Without a subject the small model does not take the sentence to be about the name before it: asked what
+    Max Payne does, it called him a game in 7 of 8 tries. With one it was right in 8 of 8.
+    """
+    first, _, rest = description.partition(" ")
+    if first in {"A", "An", "The"}:
+        return f"It is {first.lower()} {rest}"
+    if first in _OPENING_VERBS and rest:
+        return f"It {first.lower()} {rest}"
+    return description
 
 
 def _same_word(one: str, other: str) -> bool:
@@ -194,14 +223,15 @@ class ComponentMap:
             return None
         several = any(_singular(word) in _KINDS and word.endswith("s") for word in words)
         if about_the_system and several and set(subjects) <= _ABOUT_THE_LIST:
-            return self._found("Everything in O.B.E.O.S.", self._overview(components))
+            return self._found("Everything in O.B.E.O.S.", self._overview(components, asked))
         described = self._described_by(subjects, components, ours=about_the_system or "we" in asked)
         if not described:
             return None
         # Told only what the match does, the small model invents a name for it, such as "the Vision component".
         names = " and ".join(component.spoken_name for component in described)
         text = f"The answer is {names}. Say that name.\n" + "\n".join(
-            self._answer_card(component, words, []) for component in described
+            # "What do we use to..." asks for the name, not for how to run it.
+            self._answer_card(component, [word for word in words if word != "use"], []) for component in described
         )
         return self._found(" and ".join(component.name for component in described), text)
 
@@ -239,13 +269,17 @@ class ComponentMap:
     def _detail(self, component: Component, subjects: List[str], asked: set[str]) -> Optional[Dict[str, str]]:
         """A passage from the component's own documents, when the question goes past the map entry."""
         known = _words(self._card(component))
-        beyond = [word for word in subjects if not any(_same_word(word, other) for other in known)]
+        beyond = [
+            word for word in subjects
+            if word not in _ASKS_WHERE and not any(_same_word(word, other) for other in known)
+        ]
         if component.folder is None and "restart" in asked:
             beyond.append("restart")
         if not beyond:
             return None
         if component.folder is None:
-            return project_docs.find([*_words(component.name)[-1:], *beyond])
+            found = project_docs.find([*_words(component.name)[-1:], *beyond])
+            return found if found and any(word_pattern(word).search(found["text"]) for word in beyond) else None
         docs = self._docs.setdefault(component.folder, ProjectDocs(component.folder))
         found = docs.find(beyond, one_word_is_enough=True)
         return {**found, "path": f"{component.folder.name}/{found['path']}"} if found else None
@@ -270,6 +304,7 @@ class ComponentMap:
         how = everything or bool(asked & _ASKS_HOW)
         permission = how or bool(asked & _ASKS_PERMISSION)
         where = everything or bool(asked & _ASKS_WHERE)
+        to_start = not everything and bool(asked & _ASKS_TO_START)
         abilities_asked = everything or bool(asked & _ASKS_ABILITIES) or words[-1] == "do"
         kind = "one of the projects in" if component.folder is not None else "a built-in part of"
         name = component.spoken_name[:1].upper() + component.spoken_name[1:]
@@ -278,7 +313,10 @@ class ComponentMap:
         lines = []
         if needs_approval and asked & _ASKS_PERMISSION:
             lines.append("Does it need the operator's approval? Yes.")
-        lines += [f"{name} is {kind} O.B.E.O.S. {entry.get('description') or ''}".strip()]
+        description = str(entry.get("description") or "")
+        if to_start:
+            description = _sentences(description)[0]
+        lines += [f"{name} is {kind} O.B.E.O.S. {_with_subject(description)}".strip()]
         if component.planned_only:
             lines.append("Status: planned only. It cannot be run yet; there are only design documents.")
         abilities = [*(entry.get("offline_capabilities") or []), *(entry.get("online_capabilities") or [])]
@@ -291,9 +329,9 @@ class ComponentMap:
         if starts:
             lines.append(f"Command to start it: {starts[0]['command']}")
         others = [f"{item['command']}" for item in commands if item not in starts[:1]]
-        if others:
+        if others and not (to_start and starts):
             lines.append(f"{'Other commands' if starts else 'Commands'}: {'; '.join(others)}")
-        for port in (entry.get("ports") or []) if where or how else []:
+        for port in (entry.get("ports") or []) if where or (how and not (to_start and starts)) else []:
             lines.append(f"Port {port.get('port')}, at {port.get('protocol')}://{port.get('bind')}:{port.get('port')}")
         if policy and permission and not component.planned_only:
             lines.append(
@@ -301,12 +339,19 @@ class ComponentMap:
                 + (", and starting it needs the operator's approval." if needs_approval else ".")
             )
         notes = str(entry.get("notes") or ("" if component.planned_only else policy.get("notes")) or "")
+        if not everything and not asked & _ASKS_PERMISSION and (to_start or where):
+            # Only the sentences about starting it, or about reaching it.
+            wanted = [pattern for pattern, on in ((_ABOUT_STARTING, to_start), (_ABOUT_REACHING, where)) if on]
+            notes = " ".join(
+                sentence for sentence in _sentences(str(entry.get("notes") or ""))
+                if any(pattern.search(sentence) for pattern in wanted)
+            )
         if notes and (permission or where):
             lines.append(notes)
         return "\n".join(lines)
 
     @staticmethod
-    def _overview(components: List[Component]) -> str:
+    def _overview(components: List[Component], asked: Set[str]) -> str:
         projects = [component for component in components if component.folder is not None]
         parts = [component for component in components if component.folder is None]
 
@@ -316,10 +361,13 @@ class ComponentMap:
 
         ready = [line(component) for component in projects if not component.planned_only]
         planned = [line(component) for component in projects if component.planned_only]
-        text = f"O.B.E.O.S. has {len(projects)} projects.\nBuilt: {', '.join(ready)}."
+        text = f"O.B.E.O.S. has {len(projects)} projects."
+        if planned and "planned" in asked:
+            return f"{text}\nPlanned only, nothing to run yet: {', '.join(planned)}. The others are built."
+        text += f"\nBuilt: {', '.join(ready)}."
         if planned:
             text += f"\nPlanned only, nothing to run yet: {', '.join(planned)}."
-        if parts:
+        if parts and ("project" not in asked or asked & (_KINDS - {"project"})):
             text += "\nBuilt-in parts: " + ", ".join(component.name for component in parts) + "."
         return text
 
