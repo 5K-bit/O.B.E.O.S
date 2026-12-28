@@ -83,6 +83,7 @@ def label_statement(text: str, client: httpx.Client) -> Dict[str, Any]:
             "messages": messages,
             "stream": False,
             "format": _SCHEMA,
+            "think": False,
             "keep_alive": chat_settings.daise_keep_alive,
             # The same runtime options as chat: Ollama reloads the model when they differ.
             "options": {

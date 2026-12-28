@@ -432,75 +432,6 @@ def test_jarvis_fallback_records_backend_error():
     assert result.get("provider") != "heuristic"
 
 
-def test_heuristic_fallback_includes_diagnostic_reason():
-    class OllamaFailingBackend(BaseChatBackend):
-        provider_name = "ollama"
-        model = "ollama-mini"
-
-        def generate(self, messages, **options):
-            raise ChatBackendError("Ollama is down", metadata={"timeout_reason": "connection refused"})
-
-    agent = JARVISAgent(
-        chat_backend=OllamaFailingBackend(),
-        fallback_backend=HeuristicChatBackend(),
-    )
-
-    result = agent.process(
-        "Tell me a joke",
-        context={"session_id": "test-session", "memory_context": {}},
-    )
-
-    # Failed inference must not become a fabricated conversational response.
-    assert result.get("error")
-    assert result["confidence"] == 0.0
-    assert result.get("provider") != "heuristic"
-
-
-def test_grounded_fallback_prefers_conversation_over_recovery_banner():
-    result = HeuristicChatBackend().generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Broad conversational grounding for this turn:\n"
-                    "We are discussing the OBEOS chat path.\n"
-                    "Use this as a memory-backed backbone"
-                ),
-            },
-            {"role": "user", "content": "tell me more"},
-        ],
-        fallback_reason="Ollama timed out",
-        provider="ollama",
-    )
-
-    assert "We are discussing the OBEOS chat path." in result.text
-    assert "Falling back to local O.B.E.O.S. memory" not in result.text
-
-
-def test_timeout_fallback_synthesizes_from_active_work_context():
-    agent = JARVISAgent(
-        chat_backend=FailingBackend(),
-        fallback_backend=HeuristicChatBackend(),
-    )
-
-    result = agent.process(
-        "what can i do to improve obeos?",
-        context={
-            "session_id": "test-session",
-            "memory_context": {
-                "operator_profile": {
-                    "active_work": ["response latency", "HUD layout improvements", "Telegram grounding"],
-                }
-            },
-        },
-    )
-
-    # Failed inference must not become a fabricated conversational response.
-    assert result.get("error")
-    assert result["confidence"] == 0.0
-    assert result.get("provider") != "heuristic"
-
-
 def test_timeout_fallback_synthesizes_from_knowledge_context():
     agent = JARVISAgent(
         chat_backend=FailingBackend(),
@@ -517,123 +448,6 @@ def test_timeout_fallback_synthesizes_from_knowledge_context():
                     "Routing contracts, queue handling, and semantic memory all belong to the same OBEOS cognition stack."
                 ),
                 "citations": [{"collection": "obeos", "title": "O.B.E.O.S. User Guide"}],
-            },
-        },
-    )
-
-    # Failed inference must not become a fabricated conversational response.
-    assert result.get("error")
-    assert result["confidence"] == 0.0
-    assert result.get("provider") != "heuristic"
-
-
-def test_timeout_fallback_synthesizes_generic_project_direction_from_active_work():
-    agent = JARVISAgent(
-        chat_backend=FailingBackend(),
-        fallback_backend=HeuristicChatBackend(),
-    )
-
-    result = agent.process(
-        "talk to me about our work",
-        context={
-            "session_id": "test-session",
-            "memory_context": {
-                "operator_profile": {
-                    "preferred_name": "Five",
-                    "active_work": ["response latency", "Telegram grounding", "TinyProgrammer startup"],
-                }
-            },
-        },
-    )
-
-    # Failed inference must not become a fabricated conversational response.
-    assert result.get("error")
-    assert result["confidence"] == 0.0
-    assert result.get("provider") != "heuristic"
-
-
-def test_timeout_fallback_synthesizes_state_summary_from_active_work():
-    agent = JARVISAgent(
-        chat_backend=FailingBackend(),
-        fallback_backend=HeuristicChatBackend(),
-    )
-
-    result = agent.process(
-        "what should i know about the project at this point",
-        context={
-            "session_id": "test-session",
-            "memory_context": {
-                "operator_profile": {
-                    "preferred_name": "Five",
-                    "active_work": ["response latency", "OBEOS improvements", "TinyProgrammer updates"],
-                },
-                "knowledge_context": "This should not override the active work summary for broad project-state prompts.",
-                "citations": [{"collection": "spawn", "title": "Irrelevant fallback source"}],
-            },
-        },
-    )
-
-    # Failed inference must not become a fabricated conversational response.
-    assert result.get("error")
-    assert result["confidence"] == 0.0
-    assert result.get("provider") != "heuristic"
-
-
-def test_timeout_fallback_social_checkin_ignores_grounded_knowledge_dump():
-    agent = JARVISAgent(
-        chat_backend=FailingBackend(),
-        fallback_backend=HeuristicChatBackend(),
-    )
-
-    result = agent.process(
-        "are you hungry? are you still there?",
-        context={
-            "session_id": "test-session",
-            "transport": "telegram",
-            "memory_context": {
-                "operator_profile": {
-                    "preferred_name": "Five",
-                    "active_work": ["response latency", "Telegram grounding"],
-                },
-                "grounded_knowledge_answer": {
-                    "answer": "[Source 1] title=Spawn | kind=knowledge_collection | collection=spawn\nRAW OCR CHUNK",
-                },
-                "citations": [{"collection": "spawn", "title": "Spawn"}],
-            },
-        },
-    )
-
-    # Failed inference must not become a fabricated conversational response.
-    assert result.get("error")
-    assert result["confidence"] == 0.0
-    assert result.get("provider") != "heuristic"
-
-
-def test_timeout_fallback_runtime_status_reports_surface_without_source_dump():
-    agent = JARVISAgent(
-        chat_backend=FailingBackend(),
-        fallback_backend=HeuristicChatBackend(),
-    )
-
-    result = agent.process(
-        "OBEOS trace test. Tell me which surface this came from and report current runtime status.",
-        context={
-            "session_id": "test-session",
-            "transport": "telegram",
-            "memory_context": {
-                "operator_profile": {
-                    "preferred_name": "Five",
-                    "active_work": ["response latency", "Telegram grounding"],
-                },
-                "backend_health": {
-                    "state": "degraded",
-                    "allow_recovery_probe": True,
-                    "degraded_reason": "recent_transient_timeout",
-                },
-                "grounded_knowledge_answer": {
-                    "answer": "[Source 1] title=Spawn | kind=knowledge_collection | collection=spawn\nRAW OCR CHUNK",
-                },
-                "citations": [{"collection": "spawn", "title": "Spawn"}],
             },
         },
     )
@@ -1236,7 +1050,7 @@ def test_standard_legion_chat_keeps_standard_generation_lane(monkeypatch):
     assert result["backend_metadata"]["requested_mode"] == "standard"
 
 
-def test_jarvis_uses_preemptive_fallback_when_backend_is_unavailable():
+def test_an_unavailable_backend_is_reported_as_an_error():
     agent = JARVISAgent(
         chat_backend=ExplodingBackend(),
         fallback_backend=StubFallbackBackend(),
@@ -1302,8 +1116,6 @@ def test_degraded_recovery_probe_uses_standard_timeout(monkeypatch):
     )
 
     assert captured["timeout"] == agent._backend_options({"analysis_mode": "standard"})["timeout"]
-    assert captured["max_attempts"] == 1.0
-    assert captured["disable_chain_fallbacks"] is True
     assert result["provider"] == "ollama"
     assert result["backend_metadata"]["backend_health"]["state"] == "degraded"
     assert result["backend_metadata"]["response_path"] == "live_model"
@@ -1313,23 +1125,7 @@ def test_degraded_recovery_probe_uses_standard_timeout(monkeypatch):
     assert result["backend_metadata"]["fallback_mode"] == "none"
 
 
-def test_degraded_non_recovery_attempt_keeps_short_timeout():
-    agent = JARVISAgent(
-        chat_backend=ExplodingBackend(),
-        fallback_backend=StubFallbackBackend(),
-    )
-
-    adjusted = agent._apply_backend_health_overrides(
-        {"mode": "standard", "timeout": 90.0, "max_attempts": 2, "retry_read_timeout": True},
-        {"state": "degraded"},
-    )
-
-    assert adjusted["timeout"] == 30.0
-    assert adjusted["max_attempts"] == 1
-    assert adjusted["retry_read_timeout"] is False
-
-
-def test_repeated_recent_failures_force_preemptive_fallback():
+def test_repeated_failures_are_reported_as_an_error():
     agent = JARVISAgent(
         chat_backend=ExplodingBackend(),
         fallback_backend=StubFallbackBackend(),

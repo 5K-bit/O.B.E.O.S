@@ -49,6 +49,8 @@ def warm_ollama_model(
         "keep_alive": target_keep_alive,
         "options": options,
     }
+    if use_daise_runtime:
+        payload["think"] = False  # as her turns send it, or the prompt read here is not the one they reuse
     started = time.perf_counter()
     try:
         with client_for(base_url, timeout=httpx.Timeout(connect=5.0, read=timeout, write=10.0, pool=5.0), trust_env=False) as client, cancellation_resource(client.close):

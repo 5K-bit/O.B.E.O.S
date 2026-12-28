@@ -316,16 +316,13 @@ class SpineRecall:
         return self._as_memories(affordable)
 
     def _last_conversation(self, pool: Sequence[Passage], exclude_ids: Collection[str], limit: int = 5) -> List[Passage]:
-        """The end of the most recent other conversation that had something to say."""
+        """The last few things said before this conversation, reaching past a very short one."""
         with self._lock:
             current = {passage.session_id for passage in self._passages if passage.event_id in exclude_ids}
-        others = [passage for passage in pool if passage.session_id not in current and len(passage.words) >= 2]
-        if not others:
-            return []
-        latest = max(others, key=lambda passage: passage.timestamp).session_id
+        others = [passage for passage in pool if passage.session_id not in current and len(passage.text.split()) >= 4]
         chosen: List[Passage] = []
         spare = _WORD_BUDGET
-        for passage in sorted((p for p in others if p.session_id == latest), key=lambda p: p.timestamp, reverse=True)[:limit]:
+        for passage in sorted(others, key=lambda p: p.timestamp, reverse=True)[:limit]:
             spare -= len(passage.text.split())
             if spare < 0 and chosen:
                 break

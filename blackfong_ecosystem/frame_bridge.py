@@ -952,6 +952,7 @@ class FrameBridgeService:
                         {"role": "user", "content": "hi"},
                     ],
                     "stream": False,
+                    "think": False,
                     "keep_alive": chat_settings.daise_keep_alive,
                     "options": {
                         "num_ctx": chat_settings.daise_num_ctx,

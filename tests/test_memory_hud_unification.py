@@ -6,7 +6,7 @@ from functools import partial
 from click.testing import CliRunner
 
 from blackfong_ecosystem.agents.jarvis_agent import JARVISAgent
-from blackfong_ecosystem.chat_backends import HeuristicChatBackend
+from blackfong_ecosystem.chat_backends import BaseChatBackend, ChatBackendResult, HeuristicChatBackend
 from blackfong_ecosystem.cli import cli
 from blackfong_ecosystem.conversation_memory import ConversationMemoryService
 from blackfong_ecosystem.operational_interfaces import AdminControls, SessionExplorer, WebDashboard
@@ -125,23 +125,16 @@ def test_jarvis_recalls_session_memory_after_reopen(monkeypatch, tmp_path):
         confidence=0.9,
     )
 
-    first_agent = JARVISAgent(chat_backend=HeuristicChatBackend(), fallback_backend=HeuristicChatBackend())
-    first_result = first_agent.process(
-        "What is my favorite color?",
-        context={
-            "session_id": session_id,
-            "correlation_id": service.create_correlation_id(),
-            "memory_context": service.build_context(
-                session_id=session_id,
-                query="What is my favorite color?",
-                agent_name="jarvis",
-            ),
-        },
-    )
-    assert "green" in first_result["response"].lower()
+    class RecordingBackend(BaseChatBackend):
+        """Keeps what the model was shown: she can only recall what reaches it."""
 
-    reopened_agent = JARVISAgent(chat_backend=HeuristicChatBackend(), fallback_backend=HeuristicChatBackend())
-    reopened_result = reopened_agent.process(
+        def generate(self, messages, **options):
+            self.shown = [str(message["content"]) for message in messages]
+            return ChatBackendResult(text="Green.", provider="ollama", model="m", metadata={})
+
+    first_backend, reopened_backend = RecordingBackend(), RecordingBackend()
+    first_agent = JARVISAgent(chat_backend=first_backend, fallback_backend=HeuristicChatBackend())
+    first_agent.process(
         "What is my favorite color?",
         context={
             "session_id": session_id,
@@ -153,7 +146,22 @@ def test_jarvis_recalls_session_memory_after_reopen(monkeypatch, tmp_path):
             ),
         },
     )
-    assert "green" in reopened_result["response"].lower()
+    assert "My favorite color is green." in first_backend.shown
+
+    reopened_agent = JARVISAgent(chat_backend=reopened_backend, fallback_backend=HeuristicChatBackend())
+    reopened_agent.process(
+        "What is my favorite color?",
+        context={
+            "session_id": session_id,
+            "correlation_id": service.create_correlation_id(),
+            "memory_context": service.build_context(
+                session_id=session_id,
+                query="What is my favorite color?",
+                agent_name="jarvis",
+            ),
+        },
+    )
+    assert "My favorite color is green." in reopened_backend.shown
 
 
 def test_hud_chat_sessions_pin_and_commands(monkeypatch, tmp_path):

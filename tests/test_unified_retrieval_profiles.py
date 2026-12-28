@@ -2354,8 +2354,8 @@ def test_build_context_includes_conversational_stance_for_standard_chat(tmp_path
     )
 
     assert "Conversational stance:" in bundle["prompt_context"]
-    assert "Current shared focus:" in bundle["prompt_context"]
-    assert "response latency" in bundle["prompt_context"] or "Telegram grounding" in bundle["prompt_context"]
+    # What they were working on is only brought up when they ask about it.
+    assert "Current shared focus:" not in bundle["prompt_context"]
 
 
 def test_build_context_includes_conversation_continuity_for_standard_chat(tmp_path: Path) -> None:
@@ -2385,7 +2385,7 @@ def test_build_context_includes_conversation_continuity_for_standard_chat(tmp_pa
     )
 
     assert "Conversation continuity:" in bundle["prompt_context"]
-    assert "Ongoing thread:" in bundle["prompt_context"]
+    assert "Ongoing thread:" not in bundle["prompt_context"]
     assert "Last stable assistant context:" in bundle["prompt_context"]
 
 
@@ -2419,173 +2419,6 @@ def test_build_context_includes_specialist_continuity_for_standard_chat(tmp_path
     assert "Specialist continuity:" in bundle["prompt_context"]
     assert "Last selected specialist: coding." in bundle["prompt_context"]
     assert "Last task focus: coding_help." in bundle["prompt_context"]
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_generic_continue_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                ),
-            },
-            {"role": "user", "content": "can we keep talking about the system for a minute?"},
-        ]
-    )
-
-    assert "response latency" in result.text
-    assert "Telegram grounding" in result.text or "HUD cohesion" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_followup_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                ),
-            },
-            {"role": "user", "content": "tell me more about that"},
-        ]
-    )
-
-    assert "I can keep the latency" in result.text or "Telegram grounding" in result.text
-    assert "response latency" in result.text or "HUD cohesion" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_short_followup_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                ),
-            },
-            {"role": "user", "content": "how so?"},
-        ]
-    )
-
-    assert result.text.lower().startswith("because")
-    assert "response latency" in result.text or "HUD cohesion" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_alt_short_followup_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                ),
-            },
-            {"role": "user", "content": "and then?"},
-        ]
-    )
-
-    assert result.text.startswith("Another part of it is")
-    assert "response latency" in result.text or "HUD cohesion" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_implicit_followup_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                ),
-            },
-            {"role": "user", "content": "that feels important"},
-        ]
-    )
-
-    assert "I can keep the latency" in result.text or "Telegram grounding" in result.text
-    assert "response latency" in result.text or "HUD cohesion" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_referential_question_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                ),
-            },
-            {"role": "user", "content": "is that still the problem?"},
-        ]
-    )
-
-    assert "I can keep the latency" in result.text or "Telegram grounding" in result.text
-    assert "response latency" in result.text or "HUD cohesion" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_structural_referential_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                    "\nSpecialist continuity:\n"
-                    "- Last selected specialist: coding.\n"
-                    "- Last task focus: coding_help.\n"
-                ),
-            },
-            {"role": "user", "content": "is that still the main risk?"},
-        ]
-    )
-
-    assert "I can keep the latency" in result.text or "Telegram grounding" in result.text
-    assert "response latency" in result.text or "HUD cohesion" in result.text
-    assert "coding lane" in result.text
-
-
-def test_heuristic_fallback_uses_conversation_continuity_for_main_thing_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation continuity:\n"
-                    "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-                    "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n"
-                    "\nSpecialist continuity:\n"
-                    "- Last selected specialist: coding.\n"
-                    "- Last task focus: coding_help.\n"
-                ),
-            },
-            {"role": "user", "content": "is that still the main thing?"},
-        ]
-    )
-
-    assert "I can keep the latency" in result.text or "Telegram grounding" in result.text
-    assert "coding lane" in result.text
 
 
 def test_daise_uses_grounded_memory_for_recent_updates_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3728,7 +3561,7 @@ def test_conversation_memory_detects_there_too_followup_without_exact_family_mat
     assert "coding lane" in grounded["answer"]
 
 
-def test_jarvis_includes_grounded_conversation_guidance_in_live_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_jarvis_answers_broad_questions_from_the_conversation_not_a_template(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     memory = _build_memory(tmp_path, vector_store=FakeVectorStore())
     session_id = memory.create_session_id()
     correlation_id = memory.create_correlation_id()
@@ -3778,9 +3611,8 @@ def test_jarvis_includes_grounded_conversation_guidance_in_live_prompt(tmp_path:
     assert result["model"] == "llama3.2:3b"
     prompt_messages = list(captured.get("messages") or [])
     combined = "\n".join(str(item.get("content") or "") for item in prompt_messages)
-    assert "Broad conversational grounding for this turn" in combined
-    assert "weakest areas" in combined
-    assert "response latency" in combined or "shared memory grounding" in combined
+    assert "Broad conversational grounding for this turn" not in combined
+    assert "We have been working on response latency, shared memory grounding, and HUD cohesion." in combined
 
 
 def test_jarvis_includes_followup_continuity_guidance_in_live_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3930,11 +3762,12 @@ def test_jarvis_infers_terse_scope_followup_guidance_from_prompt_context() -> No
     assert prompt_metrics["specialist_continuity_guidance"] is True
     assert prompt_metrics["prompt_context_sections_deduplicated"] == [
         "Conversation continuity",
+        "Conversational stance",
         "Specialist continuity",
     ]
 
 
-def test_jarvis_compacts_grounded_stance_and_keeps_active_work_fact() -> None:
+def test_jarvis_leaves_the_stance_out_and_keeps_operator_facts() -> None:
     agent = JARVISAgent(chat_backend=HeuristicChatBackend(), fallback_backend=HeuristicChatBackend())
     messages, prompt_metrics = agent._build_chat_messages(
         "What do you think about our plan?",
@@ -3967,11 +3800,11 @@ def test_jarvis_compacts_grounded_stance_and_keeps_active_work_fact() -> None:
     assert "The operator, the person you are talking to, is Mira." in messages[0]["content"]
     assert combined.count("Mira") == 1
     assert "Operator role: system owner." in combined
-    assert combined.count("Current shared focus: response latency and grounded continuity.") == 1
+    assert "Current shared focus" not in combined
+    assert "We are tightening response latency" not in combined
     assert "Address the operator naturally as Mira" not in combined
     assert "Keep in mind the operator is the system owner." not in combined
-    assert prompt_metrics["prompt_context_sections_deduplicated"] == []
-    assert prompt_metrics["prompt_context_sections_compacted"] == ["Conversational stance"]
+    assert prompt_metrics["prompt_context_sections_deduplicated"] == ["Conversational stance"]
 
 
 def test_conversation_memory_structural_followup_flags_cover_short_natural_turns(tmp_path: Path) -> None:
@@ -4407,68 +4240,6 @@ def test_conversation_memory_detects_pressure_point_prompt_without_exact_family_
     assert grounded is not None
     assert grounded["kind"] == "risk"
     assert "response latency" in grounded["answer"] or "memory grounding" in grounded["answer"]
-
-
-def test_heuristic_fallback_uses_structural_followup_flags_for_ultra_short_turns() -> None:
-    backend = HeuristicChatBackend()
-    context = (
-        "Conversation continuity:\n"
-        "- Ongoing thread: response latency, Telegram grounding, and HUD cohesion.\n"
-        "- Last stable assistant context: I can keep the latency, Telegram grounding, and HUD cohesion work coherent.\n\n"
-        "Specialist continuity:\n"
-        "- Last selected specialist: coding.\n"
-        "- Last task focus: coding_help.\n"
-    )
-
-    response = backend._grounded_context_fallback("same?", context)
-
-    assert "latency, Telegram grounding, and HUD cohesion" in response
-    assert "coding lane" in response
-
-
-def test_broad_grounded_conversation_still_drives_fallback_when_backend_misses(tmp_path: Path) -> None:
-    memory = _build_memory(tmp_path, vector_store=FakeVectorStore())
-    session_id = memory.create_session_id()
-    correlation_id = memory.create_correlation_id()
-
-    memory.persist_user_turn(
-        session_id=session_id,
-        correlation_id=correlation_id,
-        text="We have been working on response latency, shared memory grounding, and HUD cohesion.",
-    )
-    memory.persist_agent_response(
-        session_id=session_id,
-        correlation_id=correlation_id,
-        agent_name="daise",
-        response_text="I can keep the latency, memory grounding, and HUD cohesion work in focus.",
-        confidence=0.9,
-    )
-
-    class LocalFailingBackend(BaseChatBackend):
-        def generate(self, messages, **options):
-            raise ChatBackendError("Ollama request timed out after 18s for model llama3.2:3b")
-
-    daise = DAISE.create_default(
-        event_store=memory.event_store,
-        vector_store=memory.vector_store,
-        memory_service=memory,
-    )
-    agent = JARVISAgent(chat_backend=LocalFailingBackend(), fallback_backend=HeuristicChatBackend())
-
-    result = daise.process_request(
-        user_input="from everything you remember, what feels weakest in the system right now?",
-        agents={"jarvis": agent},
-        context={"request_id": "grounded-conversation-fallback-1", "analysis_mode": "standard", "session_id": session_id},
-    )
-
-    # A failed live turn reports the backend that actually failed; the fallback
-    # identity lives in backend metadata instead of the provider name.
-    assert result["provider"] == "local"
-    assert result["model"] == "bounded-context-grounded"
-    assert result["backend_metadata"]["fallback_provider"] == "heuristic"
-    assert result["backend_metadata"]["response_path"] == "bounded_context_fallback"
-    assert "weakest areas" in result["response"]
-    assert "response latency" in result["response"] or "shared memory grounding" in result["response"]
 
 
 def test_daise_uses_grounded_conversation_for_take_shape_prompt_without_exact_family_match(tmp_path: Path) -> None:
@@ -5602,73 +5373,3 @@ def test_conversation_review_summarizes_transport_and_fallbacks(tmp_path: Path) 
     assert session["timeout_count"] == 1
     assert session["recent_queries"][-1]["text"] == "hello, we are back"
     assert "timed out" in session["fallback_requests"][-1]["backend_error"].lower()
-
-
-def test_heuristic_fallback_uses_grounded_context_when_available() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation memory and ecosystem context:\n"
-                    "[Source 1] title=Spawn | kind=collection_summary | collection=spawn\n"
-                    "Spawn is an OBEOS knowledge collection focused on Spawn comic universe and related series. "
-                    "Representative passages: Spawn follows Al Simmons after bargaining with Malebolgia and returning to Earth as Hellspawn.\n"
-                ),
-            },
-            {"role": "user", "content": "tell me about spawn"},
-        ]
-    )
-
-    assert "From local O.B.E.O.S. knowledge" in result.text
-    assert "Al Simmons" in result.text
-    assert "fallback path" not in result.text
-
-
-def test_heuristic_fallback_uses_word_boundaries_for_greetings() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate([{"role": "user", "content": "this milestone matters"}])
-
-    assert "D.A.I.S.E is online locally" not in result.text
-    assert "live model lane recovers" in result.text
-
-
-def test_heuristic_fallback_handles_memory_commitment_prompt() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation memory and ecosystem context:\n"
-                    "[Source 1] title=Speech | kind=document | collection=local\n"
-                    "Now we live as a nation only when it is striving.\n"
-                ),
-            },
-            {"role": "user", "content": "will you remember to do that in the future?"},
-        ]
-    )
-
-    assert "carry it forward" in result.text
-    assert "nation only when it is striving" not in result.text
-
-
-def test_heuristic_fallback_drops_noisy_ocr_excerpt_for_social_checkin() -> None:
-    backend = HeuristicChatBackend()
-    result = backend.generate(
-        [
-            {
-                "role": "system",
-                "content": (
-                    "Conversation memory and ecosystem context:\n"
-                    "[Source 1] title=Spawn | kind=knowledge_collection | collection=spawn\n"
-                    "UFg AT AM ZJbOQ r v^eze MOf (jOfNO TO V WOP. Er^'i L: J! i! [PAGE 1]\n"
-                ),
-            },
-            {"role": "user", "content": "are you still there?"},
-        ]
-    )
-
-    assert "I am here inside O.B.E.O.S." in result.text
-    assert "UFg AT AM" not in result.text

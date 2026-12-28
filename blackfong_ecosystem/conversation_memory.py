@@ -356,13 +356,14 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         """What the operator said that answers this, oldest first: learned quotes, then the event spine itself."""
         found = self.learned.recall(query)
         said = [" ".join(str(item["quote"]).lower().split()) for item in found]
-        for item in self.spine.recall(
+        recalled = self.spine.recall(
             query,
             exclude_ids={str(message.get("event_id") or "") for message in session_messages},
             limit=3 if about_the_past(query) else 2,
-        ):
+        )
+        for item in reversed(recalled):  # newest first, so the cap drops the oldest
             quote = item["quote"].lower()
-            if len(found) < 4 and not any(quote in known or known in quote for known in said):
+            if len(found) < 6 and not any(quote in known or known in quote for known in said):
                 found.append(item)
         return sorted(found, key=lambda item: item["timestamp"])
 

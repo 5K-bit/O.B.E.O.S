@@ -8,7 +8,7 @@ from datetime import datetime
 import pytest
 
 from blackfong_ecosystem.agents.jarvis_agent import JARVISAgent
-from blackfong_ecosystem.chat_backends import fold_turn_notes
+from blackfong_ecosystem.chat_backends import BaseChatBackend, ChatBackendError, ChatBackendResult, HeuristicChatBackend, fold_turn_notes
 from blackfong_ecosystem.config import ChatSettings, chat_settings
 from blackfong_ecosystem.conversation_memory import ConversationMemoryService
 from blackfong_ecosystem.daise_identity import chat_system_prompt
@@ -112,3 +112,73 @@ def test_her_model_can_be_changed_without_editing_code(monkeypatch):
     assert ChatSettings.from_env().daise_model == "gemma4-heretic:latest"
     monkeypatch.setenv("BLACKFONG_DAISE_MODEL", "other:1b")
     assert ChatSettings.from_env().daise_model == "other:1b"
+
+
+class _Backend(BaseChatBackend):
+    provider_name = "ollama"
+    model = "m"
+
+    def __init__(self, error=""):
+        self.error, self.options = error, []
+
+    def generate(self, messages, **options):
+        self.options.append(options)
+        if self.error:
+            raise ChatBackendError(self.error)
+        return ChatBackendResult(text="Ribs it is.", provider="ollama", model="m", metadata={})
+
+
+@pytest.mark.parametrize("state", ["healthy", "degraded", "unavailable"])
+def test_past_trouble_never_stops_her_from_asking_the_model(state):
+    """One failure used to mean three minutes of canned replies, or a time limit too short to succeed."""
+    backend = _Backend()
+    agent = JARVISAgent(chat_backend=backend, fallback_backend=HeuristicChatBackend())
+    health = {"state": state, "recent_timeout_count": 3, "repeated_recent_failures": True, "last_backend_error": "timed out"}
+    text, details = agent._generate_response(
+        "ribs then", {"analysis_mode": "standard", "memory_context": {"backend_health": health, "session_messages": []}}
+    )
+    assert text == "Ribs it is." and not details["backend_error"]
+    assert backend.options[0]["timeout"] == agent._backend_options({"analysis_mode": "standard"})["timeout"]
+
+
+@pytest.mark.parametrize("error", ["Ollama request timed out after 240s", "connection refused"])
+@pytest.mark.parametrize("said", ["hey", "are you still there?", "what should we improve", "tell me more"])
+def test_when_the_model_fails_she_says_so_instead_of_reciting_a_script(memory, error, said):
+    agent = JARVISAgent(chat_backend=_Backend(error), fallback_backend=HeuristicChatBackend())
+    text, details = agent._generate_response(
+        said,
+        {"analysis_mode": "standard", "memory_context": {
+            "session_messages": [], "operator_profile": {"active_work": ["HUD cohesion"]},
+            "grounded_conversation_answer": {"answer": "We are still in the middle of HUD cohesion."},
+        }},
+    )
+    assert "language model" in text and "HUD cohesion" not in text
+    assert details["backend_error"] == error
+    kept = agent._sanitize_session_messages(
+        [{"role": "user", "text": said}, {"role": "assistant", "text": text}], current_input="so what now"
+    )
+    assert kept == []
+
+
+def test_reading_ahead_uses_the_same_thinking_setting_as_the_real_turn(monkeypatch):
+    """Gemma's template puts the setting at the top of the prompt, so a mismatch re-reads everything."""
+    from blackfong_ecosystem import backend_warmup, chat_backends
+
+    monkeypatch.setattr(chat_backends, "repeat_last_prime", lambda: None)
+    options = backend_options_for_context({"analysis_mode": "standard"}, agent_name="jarvis")
+    chat_backends.OllamaChatBackend(model="m").prime_next_turn(
+        [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}], "hi", "hey", **options
+    )
+    assert options["think"] is False and chat_backends._last_prime[1]["think"] is False
+
+    sent = {}
+
+    class Client:
+        close = staticmethod(lambda: None)
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def post(self, url, json): sent.update(json); raise RuntimeError("enough")
+
+    monkeypatch.setattr(backend_warmup, "client_for", lambda *a, **k: Client())
+    backend_warmup.warm_ollama_model()
+    assert sent["think"] is False
