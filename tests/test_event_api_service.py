@@ -198,6 +198,14 @@ def test_the_command_refuses_a_taken_port(stranger):
     assert "already in use" in result.stderr
 
 
+def test_the_command_checks_the_address_it_serves():
+    """Windows looks up "localhost" as ::1 first, and the web server then uses 127.0.0.1."""
+    from blackfong_ecosystem.cli import event_api_command
+
+    host = next(option for option in event_api_command.params if option.name == "host")
+    assert host.default == "127.0.0.1"
+
+
 def test_the_cloud_hub_leaves_it_to_its_own_container():
     """Both cloud containers share the host's network, so the hub would take the port first."""
     hub = (REPOSITORY / "compose.cloud.yaml").read_text(encoding="utf-8").split("obeos-event-api:")[0]

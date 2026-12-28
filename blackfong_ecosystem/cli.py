@@ -204,7 +204,8 @@ def daise_session_command(task: str, export: Optional[str]) -> None:
 
 
 @cli.command("event-api")
-@click.option("--host", type=str, default="localhost", show_default=True, help="API server host")
+# Not "localhost": Windows looks that up as ::1 first, so the check for a taken port would check another address.
+@click.option("--host", type=str, default="127.0.0.1", show_default=True, help="API server host")
 @click.option("--port", type=int, default=8000, show_default=True, help="API server port")
 @click.option("--debug", is_flag=True, help="Run in debug mode")
 @click.option("--wait", is_flag=True, help="Run on this computer only, and wait for the port when it is taken (used by the service)")
