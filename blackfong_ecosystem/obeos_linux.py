@@ -826,6 +826,8 @@ class OBEOSLinuxPlatformService:
             output_root / "opt" / "obeos" / "bin" / "launch-blackcomputer-tui.sh": self._launch_tui_script(),
             output_root / "opt" / "obeos" / "bin" / "return-to-tui.sh": self._return_to_tui_script(),
             output_root / "opt" / "obeos" / "bin" / "3000.sh": self._three_thousand_script(),
+            output_root / "opt" / "obeos" / "bin" / "obeos-sync.sh": self._sync_script(),
+            output_root / "etc" / "obeos" / "version.json": json.dumps({"commit": self._source_commit()}) + "\n",
             output_root / "opt" / "obeos" / "share" / "boot" / "blackcomputer_intro.txt": self.boot_profile.ascii_intro.strip() + "\n",
             output_root / "opt" / "obeos" / "share" / "branding" / "README.md": self._branding_readme(),
             output_root / "opt" / "obeos" / "share" / "branding" / "profile.json": json.dumps(self.manifest_model.branding_profile.as_dict(), indent=2) + "\n",
@@ -867,6 +869,12 @@ class OBEOSLinuxPlatformService:
         materialized.extend(self._copy_branding_binary_assets(output_root))
         runtime_payload = self._copy_blackfong_runtime_payload(blackfong_root)
         materialized.extend(runtime_payload)
+        sync_source = self.workspace_root / "blackfong_ecosystem" / "sync.py"
+        if sync_source.is_file():
+            # Next to the scripts, which only root can change, because it runs as root.
+            sync_destination = output_root / "opt" / "obeos" / "bin" / "obeos_sync.py"
+            shutil.copy2(sync_source, sync_destination)
+            materialized.append(str(sync_destination))
         return {
             "status": "ok",
             "output_root": str(output_root),
@@ -1501,6 +1509,28 @@ export OBEOS_EVENT_URL="${{OBEOS_EVENT_URL-{EVENT_URL}}}"
 exec /opt/blackfong/.venv/bin/3000 "$@"
 """
 
+    def _sync_script(self) -> str:
+        return """#!/usr/bin/env bash
+# Updates OBEOS on this computer. See: obeos-sync --help
+exec /usr/bin/python3 -I /opt/obeos/bin/obeos_sync.py "$@"
+"""
+
+    def _source_commit(self) -> Optional[str]:
+        """The commit this is built from. None when there is no git, or when unsaved changes would be shipped too."""
+        shipped = ["blackfong_ecosystem", THREE_THOUSAND_PATH, *BLACKFONG_RUNTIME_ROOT_FILES]
+        head = self._run_git("rev-parse", "HEAD")
+        changes = self._run_git("status", "--porcelain", "--", *shipped)
+        return head if head and changes == "" else None
+
+    def _run_git(self, *arguments: str) -> Optional[str]:
+        if not (self.workspace_root / ".git").exists():
+            return None
+        try:
+            done = subprocess.run(["git", *arguments], cwd=self.workspace_root, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
     def _launch_tui_script(self) -> str:
         return """#!/usr/bin/env bash
 set -uo pipefail
@@ -2053,6 +2083,13 @@ write_bootstrap_stage() {
 EOF
 }
 
+# Last, so that obeos-sync tries again when an install did not finish.
+record_version() {
+  if [[ ! "$BUNDLE_ROOT/etc/obeos/version.json" -ef /etc/obeos/version.json ]]; then
+    cp "$BUNDLE_ROOT/etc/obeos/version.json" /etc/obeos/version.json
+  fi
+}
+
 if [[ "$BOOTSTRAP_STAGE" == "--activate-home" ]]; then
   echo "[1/3] Reloading systemd state for OBEOS home activation"
   systemctl daemon-reload
@@ -2069,7 +2106,7 @@ if [[ "$BOOTSTRAP_STAGE" == "--activate-home" ]]; then
 fi
 
 echo "[1/8] Installing Kubuntu runtime dependencies"
-PACKAGES=(python3 python3-venv python3-pip rsync sudo curl unzip)
+PACKAGES=(python3 python3-venv python3-pip rsync sudo curl unzip git)
 # OpenCV, which 3000 uses, needs these two even when there is no screen.
 PACKAGES+=(libgl1 libglib2.0-0t64)
 if [[ "$HEADLESS" == false ]]; then
@@ -2085,7 +2122,7 @@ echo "[3/8] Syncing bundle payload"
 rsync -a "$BUNDLE_ROOT/opt/obeos/" /opt/obeos/
 rsync -a "$BUNDLE_ROOT/opt/blackfong/" /opt/blackfong/
 rsync -a "$BUNDLE_ROOT/opt/daise/" /opt/daise/
-rsync -a "$BUNDLE_ROOT/etc/obeos/" /etc/obeos/
+rsync -a --exclude version.json "$BUNDLE_ROOT/etc/obeos/" /etc/obeos/
 rsync -a "$BUNDLE_ROOT/etc/systemd/system/" /etc/systemd/system/
 rsync -a "$BUNDLE_ROOT/usr/share/applications/" /usr/share/applications/
 install -d /etc/xdg/autostart
@@ -2117,6 +2154,7 @@ python3 -m venv /opt/blackfong/.venv
 /opt/blackfong/.venv/bin/pip install -c /opt/blackfong/requirements-obeos-linux.txt -e /opt/blackfong/3000-main
 ln -sf /opt/blackfong/.venv/bin/blackfong /usr/local/bin/blackfong
 ln -sf /opt/obeos/bin/3000.sh /usr/local/bin/3000
+ln -sf /opt/obeos/bin/obeos-sync.sh /usr/local/bin/obeos-sync
 
 echo "[6/8] Granting narrow desktop transition authority"
 SYSTEMCTL_BIN="$(command -v systemctl)"
@@ -2148,6 +2186,8 @@ systemctl disable obeos-tui.service >/dev/null 2>&1 || true
 
 if [[ "$HEADLESS" == true ]]; then
   write_bootstrap_stage "stage_a_safe" "$(systemctl get-default)" false
+  touch /etc/obeos/headless
+  record_version
   echo "[8/8] Bootstrap complete, without a desktop"
   echo "Use '3000 health' to check 3000 and 'curl http://127.0.0.1:8000/health' to check the Event API."
   exit 0
@@ -2156,6 +2196,8 @@ fi
 systemctl enable sddm.service >/dev/null 2>&1 || true
 systemctl set-default graphical.target
 write_bootstrap_stage "stage_a_safe" "graphical.target" false
+rm -f /etc/obeos/headless
+record_version
 
 if [[ -x /opt/obeos/bin/apply-obeos-branding.sh ]]; then
   echo "Applying OBEOS branding profile (splash + wallpaper + identity)."
