@@ -8,10 +8,13 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from .event_api_service import EVENT_URL, HOST, PORT
 
 
 SHELL_COMPATIBILITY_COMMANDS = (
@@ -69,6 +72,8 @@ OBEOS_LINUX_REQUIREMENTS = (
     "PySide6>=6.7.0,<7.0.0",
     "textual>=0.28.0,<0.31.0",
     "structlog>=24.0.0",
+    # OpenCV, for 3000, would otherwise bring numpy 2.
+    "numpy>=1.24,<2",
 )
 
 BLACKFONG_RUNTIME_ROOT_FILES = (
@@ -77,7 +82,14 @@ BLACKFONG_RUNTIME_ROOT_FILES = (
     "compose.yaml",
     "Dockerfile",
     "requirements.docker-hud.txt",
+    "obeos_ecosystem.toml",
 )
+
+# 3000, the camera sentinel. Only these are shipped: its data folder holds camera pictures.
+THREE_THOUSAND_PATH = "3000-main"
+THREE_THOUSAND_FILES = ("pyproject.toml", "README.md", "obeos.manifest.json")
+THREE_THOUSAND_PACKAGE = "three_thousand"
+THREE_THOUSAND_MINIMUM = (0, 2, 0)  # the first version with `3000 health`, which obeos_ecosystem.toml runs
 
 OBEOS_BOOT_SCREEN_RELATIVE_PATH = Path("assets") / "branding" / "obeos-boot-screen.png"
 OBEOS_BOOT_SCREEN_BUNDLE_PATH = Path("opt") / "obeos" / "share" / "branding" / "obeos-boot-screen.png"
@@ -415,6 +427,8 @@ class OBEOSLinuxPlatformService:
 3. Launch Blackfong Workspace:
    `blackfong desktop workspace`
 4. Confirm microphone and camera remain manual-only and visibly gated.
+5. Check 3000 and the Event API, without a camera:
+   `3000 health` and `systemctl is-active obeos-event-api`
 
 ## Activate OBEOS TUI-home boot
 1. After the Plasma smoke checks pass, activate the final home contract:
@@ -784,6 +798,7 @@ class OBEOSLinuxPlatformService:
         }
 
     def materialize_deployment_bundle(self, output_root: Path) -> Dict[str, Any]:
+        self._require_three_thousand()
         output_root = Path(output_root)
         blackfong_root = output_root / "opt" / "blackfong"
         files: Dict[Path, str] = {
@@ -804,11 +819,13 @@ class OBEOSLinuxPlatformService:
             output_root / "etc" / "obeos" / "degraded_boot_fallback.md": self._degraded_boot_readme(),
             output_root / "etc" / "systemd" / "system" / "getty@tty1.service.d" / "override.conf": self._getty_override(),
             output_root / "etc" / "systemd" / "system" / self.boot_profile.tui_service_name: self._tui_service_unit(),
+            output_root / "etc" / "systemd" / "system" / "obeos-event-api.service": self._event_api_service_unit(),
             output_root / "etc" / "xdg" / "autostart" / "obeos-workspace.desktop": self._desk_workspace_autostart(),
             output_root / "opt" / "obeos" / "bin" / "bootstrap-kubuntu-guest.sh": self._guest_bootstrap_script(),
             output_root / "opt" / "obeos" / "bin" / "apply-obeos-branding.sh": self._apply_branding_script(),
             output_root / "opt" / "obeos" / "bin" / "launch-blackcomputer-tui.sh": self._launch_tui_script(),
             output_root / "opt" / "obeos" / "bin" / "return-to-tui.sh": self._return_to_tui_script(),
+            output_root / "opt" / "obeos" / "bin" / "3000.sh": self._three_thousand_script(),
             output_root / "opt" / "obeos" / "share" / "boot" / "blackcomputer_intro.txt": self.boot_profile.ascii_intro.strip() + "\n",
             output_root / "opt" / "obeos" / "share" / "branding" / "README.md": self._branding_readme(),
             output_root / "opt" / "obeos" / "share" / "branding" / "profile.json": json.dumps(self.manifest_model.branding_profile.as_dict(), indent=2) + "\n",
@@ -887,6 +904,38 @@ class OBEOSLinuxPlatformService:
     def _obeos_linux_requirements(self) -> str:
         return "\n".join(OBEOS_LINUX_REQUIREMENTS) + "\n"
 
+    def _require_three_thousand(self) -> None:
+        """Stop before anything is written, rather than build an install without a working 3000."""
+        source = self.workspace_root / THREE_THOUSAND_PATH
+        if not (source / "pyproject.toml").is_file() or not (source / THREE_THOUSAND_PACKAGE).is_dir():
+            raise RuntimeError(
+                f"3000 is missing from {source}, so the Linux bundle was not built. "
+                f"Run: git submodule update --init {THREE_THOUSAND_PATH}"
+            )
+        project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        version = str(project["version"])
+        if tuple(int(part) for part in version.split(".")[:3]) < THREE_THOUSAND_MINIMUM:
+            needed = ".".join(str(part) for part in THREE_THOUSAND_MINIMUM)
+            raise RuntimeError(
+                f"{source} is 3000 {version}, but OBEOS needs {needed} or newer: older ones have no `3000 health`. "
+                "The Linux bundle was not built."
+            )
+
+    def _copy_three_thousand(self, blackfong_root: Path) -> List[str]:
+        source = self.workspace_root / THREE_THOUSAND_PATH
+        destination = blackfong_root / THREE_THOUSAND_PATH
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(
+            source / THREE_THOUSAND_PACKAGE,
+            destination / THREE_THOUSAND_PACKAGE,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        for filename in THREE_THOUSAND_FILES:
+            if (source / filename).is_file():
+                shutil.copy2(source / filename, destination / filename)
+        return [str(path) for path in sorted(destination.rglob("*")) if path.is_file()]
+
     def _copy_blackfong_runtime_payload(self, blackfong_root: Path) -> List[str]:
         blackfong_root.mkdir(parents=True, exist_ok=True)
         copied: List[str] = []
@@ -918,6 +967,7 @@ class OBEOSLinuxPlatformService:
             for path in sorted(package_destination.rglob("*")):
                 if path.is_file():
                     copied.append(str(path))
+        copied.extend(self._copy_three_thousand(blackfong_root))
         return copied
 
     def hardware_probe(self) -> Dict[str, Any]:
@@ -1343,6 +1393,9 @@ Contents:
 - `etc/obeos/degraded_boot_fallback.md`: degraded-mode fallback contract if the TUI cannot boot.
 - `etc/systemd/system/getty@tty1.service.d/override.conf`: auto-login `obeos` on `tty1`.
 - `etc/systemd/system/obeos-tui.service`: dedicated systemd unit for the Blackcomputer TUI.
+- `etc/systemd/system/obeos-event-api.service`: the Event API on 127.0.0.1:8000, started at boot.
+- `opt/blackfong/3000-main`: 3000, the camera sentinel. Installed as `3000`; its camera never starts by itself.
+- `opt/blackfong/obeos_ecosystem.toml`: the component map that health checks and D.A.I.S.E. read.
 - `opt/obeos/bin/*.sh`: guest bootstrap, TUI launch, explicit TUI-home activation, and return-home tooling.
 - `opt/blackfong/blackfong_ecosystem`: runtime Python application source.
 - `opt/blackfong/pyproject.toml`: editable install metadata for the `blackfong` command.
@@ -1419,6 +1472,33 @@ RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
+"""
+
+    def _event_api_service_unit(self) -> str:
+        return f"""[Unit]
+Description=O.B.E.O.S. Event API (this computer only)
+After=network.target
+
+[Service]
+Type=simple
+User=obeos
+Group=obeos
+WorkingDirectory=/opt/blackfong
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/blackfong/.venv/bin/blackfong event-api --host {HOST} --port {PORT} --wait
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+    def _three_thousand_script(self) -> str:
+        return f"""#!/usr/bin/env bash
+# 3000 with the O.B.E.O.S. Event API filled in. Set OBEOS_EVENT_URL to an empty value to send nothing.
+export OBEOS_EVENT_URL="${{OBEOS_EVENT_URL-{EVENT_URL}}}"
+exec /opt/blackfong/.venv/bin/3000 "$@"
 """
 
     def _launch_tui_script(self) -> str:
@@ -1928,7 +2008,7 @@ echo "OBEOS branding applied (GRUB, Plymouth, SDDM, Plasma defaults)."
 
 Blackfong runtime payload for the target Kubuntu install.
 
-The guest bootstrap installs this directory into `/opt/blackfong`, creates `/opt/blackfong/.venv`, installs the lean OBEOS Linux dependencies, and exposes `/usr/local/bin/blackfong`.
+The guest bootstrap installs this directory into `/opt/blackfong`, creates `/opt/blackfong/.venv`, installs the lean OBEOS Linux dependencies and 3000, and exposes `/usr/local/bin/blackfong` and `/usr/local/bin/3000`.
 """
 
     def _daise_runtime_readme(self) -> str:
@@ -1949,7 +2029,12 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUNDLE_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+# "headless" installs everything except the desktop, for WSL, servers and test machines.
 BOOTSTRAP_STAGE="${1:-safe}"
+HEADLESS=false
+if [[ "$BOOTSTRAP_STAGE" == "headless" ]]; then
+  HEADLESS=true
+fi
 ACTIVATION_COMMAND="pkexec /usr/local/bin/blackfong obeos activate-home"
 
 write_bootstrap_stage() {
@@ -1984,8 +2069,14 @@ if [[ "$BOOTSTRAP_STAGE" == "--activate-home" ]]; then
 fi
 
 echo "[1/8] Installing Kubuntu runtime dependencies"
+PACKAGES=(python3 python3-venv python3-pip rsync sudo curl unzip)
+# OpenCV, which 3000 uses, needs these two even when there is no screen.
+PACKAGES+=(libgl1 libglib2.0-0t64)
+if [[ "$HEADLESS" == false ]]; then
+  PACKAGES+=(sddm plasma-desktop network-manager bluez pipewire wireplumber)
+fi
 apt-get update
-apt-get install -y python3 python3-venv python3-pip rsync sudo curl unzip sddm plasma-desktop network-manager bluez pipewire wireplumber
+apt-get install -y "${PACKAGES[@]}"
 
 echo "[2/8] Creating OBEOS runtime directories"
 install -d /opt/obeos /opt/blackfong /opt/daise /etc/obeos /var/lib/obeos
@@ -2023,7 +2114,9 @@ python3 -m venv /opt/blackfong/.venv
 /opt/blackfong/.venv/bin/python -m pip install --upgrade pip setuptools wheel
 /opt/blackfong/.venv/bin/pip install -r /opt/blackfong/requirements-obeos-linux.txt
 /opt/blackfong/.venv/bin/pip install --no-deps -e /opt/blackfong
+/opt/blackfong/.venv/bin/pip install -c /opt/blackfong/requirements-obeos-linux.txt -e /opt/blackfong/3000-main
 ln -sf /opt/blackfong/.venv/bin/blackfong /usr/local/bin/blackfong
+ln -sf /opt/obeos/bin/3000.sh /usr/local/bin/3000
 
 echo "[6/8] Granting narrow desktop transition authority"
 SYSTEMCTL_BIN="$(command -v systemctl)"
@@ -2034,13 +2127,32 @@ chmod 0440 /etc/sudoers.d/obeos-systemctl
 visudo -cf /etc/sudoers.d/obeos-systemctl
 
 echo "[7/8] Finalizing ownership and OBEOS session services"
-install -d -o obeos -g obeos /opt/blackfong/data /var/lib/obeos /etc/obeos
+install -d -o obeos -g obeos /opt/blackfong/data /opt/blackfong/3000-main/data /var/lib/obeos /etc/obeos
+# SQLite makes its files writable by their owner only. The operator and the Event API service share these two
+# through the obeos group, so they are made here first.
+touch /opt/blackfong/data/events.db /opt/blackfong/data/event_queue.db
 chown -R obeos:obeos /opt/blackfong /opt/daise /var/lib/obeos /etc/obeos
-chmod 2775 /opt/blackfong/data /var/lib/obeos /etc/obeos
-chmod -R g+rwX /opt/blackfong/data /var/lib/obeos /etc/obeos
+chmod 2775 /opt/blackfong/data /opt/blackfong/3000-main/data /var/lib/obeos /etc/obeos
+chmod -R g+rwX /opt/blackfong/data /opt/blackfong/3000-main/data /var/lib/obeos /etc/obeos
 chmod 0755 /opt/obeos/bin/*.sh
 systemctl daemon-reload
+systemctl enable obeos-event-api.service
+systemctl restart obeos-event-api.service || true
+event_api_answers() { curl -fs http://127.0.0.1:8000/health | grep -q blackfong_control_plane; }
+for _ in {1..30}; do
+  if event_api_answers; then break; fi
+  sleep 1
+done
+event_api_answers || echo "WARNING: the Event API does not answer. See: journalctl -u obeos-event-api" >&2
 systemctl disable obeos-tui.service >/dev/null 2>&1 || true
+
+if [[ "$HEADLESS" == true ]]; then
+  write_bootstrap_stage "stage_a_safe" "$(systemctl get-default)" false
+  echo "[8/8] Bootstrap complete, without a desktop"
+  echo "Use '3000 health' to check 3000 and 'curl http://127.0.0.1:8000/health' to check the Event API."
+  exit 0
+fi
+
 systemctl enable sddm.service >/dev/null 2>&1 || true
 systemctl set-default graphical.target
 write_bootstrap_stage "stage_a_safe" "graphical.target" false

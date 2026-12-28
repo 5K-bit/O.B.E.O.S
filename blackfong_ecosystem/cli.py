@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -206,7 +207,8 @@ def daise_session_command(task: str, export: Optional[str]) -> None:
 @click.option("--host", type=str, default="localhost", show_default=True, help="API server host")
 @click.option("--port", type=int, default=8000, show_default=True, help="API server port")
 @click.option("--debug", is_flag=True, help="Run in debug mode")
-def event_api_command(host: str, port: int, debug: bool) -> None:
+@click.option("--wait", is_flag=True, help="Run on this computer only, and wait for the port when it is taken (used by the service)")
+def event_api_command(host: str, port: int, debug: bool, wait: bool) -> None:
     """
     Start the Event API server (control plane backbone).
     
@@ -219,6 +221,23 @@ def event_api_command(host: str, port: int, debug: bool) -> None:
     
     Access the API at http://{host}:{port}
     """
+    if wait:
+        from .event_api_service import HOST, EventApiKeeper
+
+        if host not in (HOST, "localhost") or debug:
+            raise click.UsageError("--wait serves this computer only: leave out --debug and any other --host.")
+        EventApiKeeper(port=port).run()
+        return
+
+    from .hub_port import PortTaken, refuse_shared_port, reserve_port
+
+    if not debug:  # the debug reloader opens the port itself, before this code runs again
+        try:
+            reserve_port(host, port).close()
+        except PortTaken as exc:
+            raise click.ClickException(f"{host}:{port} is already in use. Not starting a second Event API.") from exc
+    refuse_shared_port()
+
     from .event_api import create_app
     
     click.echo("=" * 60)
@@ -434,11 +453,18 @@ def hud_command(host: str, port: int, open_browser: bool) -> None:
     click.echo("=" * 60)
     click.echo()
 
+    event_api = None
+    if os.getenv("BLACKFONG_EVENT_API_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}:
+        from .event_api_service import EventApiKeeper
+
+        event_api = EventApiKeeper().start()
     try:
         dashboard.start_dashboard(open_browser=open_browser, before_serving=reservation.close)
     except KeyboardInterrupt:
         click.echo("\nShutting down Thoughtglass HUD...")
     finally:
+        if event_api is not None:
+            event_api.stop()
         dashboard.stop_dashboard(
             interactive=bool(sys.stdin and sys.stdin.isatty()),
             prompt=lambda: click.confirm("Stop managed TinyProgrammer before Blackfong exits?", default=False),
@@ -1472,12 +1498,11 @@ def obeos_activate_home_command(dry_run: bool) -> None:
 def obeos_materialize_command(output: Path) -> None:
     from .obeos_linux import OBEOSLinuxPlatformService
 
-    click.echo(
-        json.dumps(
-            OBEOSLinuxPlatformService(workspace_root=paths.root).materialize_deployment_bundle(output),
-            indent=2,
-        )
-    )
+    try:
+        result = OBEOSLinuxPlatformService(workspace_root=paths.root).materialize_deployment_bundle(output)
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2))
 
 
 @cli.group("knowledge")

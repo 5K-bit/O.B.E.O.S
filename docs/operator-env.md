@@ -34,6 +34,13 @@ Only models that Ollama reports as installed are used; missing tags are skipped 
 
 HUD `/api/chat` defaults to `background: true` so the UI stays responsive while the brain runs.
 
+## Event API
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `BLACKFONG_EVENT_API_ENABLED` | Let the hub run the Event API on `127.0.0.1:8000` | `true` |
+| `OBEOS_EVENT_URL` | Where 3000, MaxPayne and Nightwatch send events. See [component-event-publishers.md](component-event-publishers.md) | unset; the installs set it |
+
 ## TinyProgrammer
 
 | Variable | Purpose | Default |

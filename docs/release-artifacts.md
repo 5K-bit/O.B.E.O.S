@@ -61,6 +61,16 @@ Key bundle outputs include:
 - `opt/obeos/bin/bootstrap-kubuntu-guest.sh`
 - `opt/obeos/bin/apply-obeos-branding.sh`
 - `opt/obeos/share/branding/*`
+- `opt/blackfong/3000-main` (3000, installed as the command `3000`)
+- `etc/systemd/system/obeos-event-api.service`
+
+The build stops if the `3000-main` submodule is missing (`git submodule update --init 3000-main`) or older than 0.2.0.
+
+For WSL, a server or a test machine, install without the desktop:
+
+```bash
+sudo bash opt/obeos/bin/bootstrap-kubuntu-guest.sh headless
+```
 
 ### 5. Remaster scaffold
 
