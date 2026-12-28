@@ -71,6 +71,9 @@ To restart the hub, end its process. It is back in about 15 seconds, and the gla
 Stop-Process -Id (Get-NetTCPConnection -LocalPort 8088 -State Listen).OwningProcess
 ```
 
+The hub also runs the Event API on 127.0.0.1:8000, and `-Install` sets the user variable `OBEOS_EVENT_URL` so that
+3000 can find it. See [component-event-publishers.md](component-event-publishers.md).
+
 What it has been doing is in `data\logs\hub_server.log`. The hub's own output is in `hud.out.log` and
 `hud.err.log`, with the previous run kept as `*.prev.log`.
 

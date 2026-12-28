@@ -17,6 +17,9 @@ services:
   obeos-hud:
     <<: *obeos-common
     container_name: obeos-hud
+    environment:
+      # obeos-event-api below serves it, on the same host network.
+      BLACKFONG_EVENT_API_ENABLED: "false"
     command:
       - python
       - -m

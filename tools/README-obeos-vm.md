@@ -44,4 +44,6 @@ blackfong desktop status
 systemctl get-default
 systemctl is-enabled obeos-tui.service
 systemctl is-active obeos-tui.service
+systemctl is-active obeos-event-api.service
+3000 health
 ```

@@ -64,6 +64,8 @@ def stage_runtime_workspace(root: Path) -> Path:
     (root / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
     (root / "Dockerfile").write_text("FROM python:3.11-slim\n", encoding="utf-8")
     (root / "requirements.docker-hud.txt").write_text("flask>=3.0.0\n", encoding="utf-8")
+    (root / "3000-main" / "three_thousand").mkdir(parents=True)
+    (root / "3000-main" / "pyproject.toml").write_text("[project]\nname='3000'\nversion='0.2.0'\n", encoding="utf-8")
     return root
 
 

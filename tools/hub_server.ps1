@@ -14,6 +14,9 @@
 
   A hub that this script did not start is left alone. This script takes over when that one ends.
 
+  The hub also runs the Event API on 127.0.0.1:8000. -Install sets the user variable OBEOS_EVENT_URL, so that
+  3000, Nightwatch and MaxPayne send their events there. Programs that are already open do not see it.
+
   Logs: data\logs\hub_server.log, and the hub's own output in hud.out.log / hud.err.log (the previous
   run is kept as *.prev.log).
 
@@ -38,10 +41,15 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $LogDir = Join-Path $RepoRoot "data\logs"
 $LogFile = Join-Path $LogDir "hub_server.log"
 $HubUrl = "http://127.0.0.1:$HubPort"
+$EventUrl = "http://127.0.0.1:8000/events/v1/publish"
 
 if ($Uninstall) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     Write-Output "Removed scheduled task '$TaskName'."
+    if ([Environment]::GetEnvironmentVariable("OBEOS_EVENT_URL", "User") -eq $EventUrl) {
+        [Environment]::SetEnvironmentVariable("OBEOS_EVENT_URL", $null, "User")
+        Write-Output "Removed the user variable OBEOS_EVENT_URL."
+    }
     if (Get-ScheduledTask -TaskName $OldTaskName -ErrorAction SilentlyContinue) {
         Enable-ScheduledTask -TaskName $OldTaskName | Out-Null
         Write-Output "Enabled '$OldTaskName' again."
@@ -64,6 +72,13 @@ if ($Install) {
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($logon, $every5) -Settings $settings `
         -Description "Runs the D.A.I.S.E hub and restarts it if it stops (tools\hub_server.ps1)." -Force | Out-Null
     Write-Output "Installed scheduled task '$TaskName'. Start it now with: Start-ScheduledTask -TaskName '$TaskName'"
+    $current = [Environment]::GetEnvironmentVariable("OBEOS_EVENT_URL", "User")
+    if (-not $current) {
+        [Environment]::SetEnvironmentVariable("OBEOS_EVENT_URL", $EventUrl, "User")
+        Write-Output "Set the user variable OBEOS_EVENT_URL to $EventUrl. Open a new PowerShell window to use it."
+    } elseif ($current -ne $EventUrl) {
+        Write-Output "Left OBEOS_EVENT_URL as it is: $current"
+    }
     if (Get-ScheduledTask -TaskName $OldTaskName -ErrorAction SilentlyContinue) {
         # Kept, not deleted, so that -Uninstall can bring it back. Its running hub carries on until it ends.
         Disable-ScheduledTask -TaskName $OldTaskName | Out-Null

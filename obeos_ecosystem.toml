@@ -295,7 +295,7 @@ everyday_names = ["hub"]
 description = "The local web server behind the browser cockpit, the phones and the glasses. Every one of them talks to D.A.I.S.E. through it."
 ports = [{ name = "web", port = 8088, protocol = "http", bind = "127.0.0.1" }]
 commands = [{ name = "serve", command = "blackfong hud --host 127.0.0.1 --port 8088", mode = "long_running" }]
-notes = "On the home server BLACKFONG, the OBEOS Hub scheduled task starts it and restarts it if it stops (tools/hub_server.ps1). Phones reach it over Tailscale only, never the local network."
+notes = "On the home server BLACKFONG, the OBEOS Hub scheduled task starts it and restarts it if it stops (tools/hub_server.ps1). It also runs the Event API on 127.0.0.1:8000, where 3000 sends its events. Phones reach it over Tailscale only, never the local network."
 
 [[parts]]
 id = "tui"
