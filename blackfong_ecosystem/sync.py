@@ -241,8 +241,9 @@ def version(system: str) -> Optional[str]:
 
 def sync_this_system() -> List[str]:
     problems = sync_windows() if THIS_SYSTEM == "windows" else sync_linux()
-    installed = version(THIS_SYSTEM)
-    if not problems:
+    # A normal user on Linux started it again as root, and that one has said it already.
+    if not problems and (THIS_SYSTEM == "windows" or os.geteuid() == 0):
+        installed = version(THIS_SYSTEM)
         print(f"{THIS_SYSTEM.capitalize()} is on {(installed or 'an unknown version')[:7]}.")
     return problems
 

@@ -135,6 +135,16 @@ def test_the_flags_choose_the_system(monkeypatch, calls, here, arguments, expect
     assert calls == expected
 
 
+def test_a_normal_linux_user_hands_over_to_root(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr(sync, "THIS_SYSTEM", "linux")
+    monkeypatch.setattr(sync.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(sync, "run", lambda *command, cwd=None: ran.append(command))
+    assert sync.main([]) == 0
+    assert ran == [("sudo", "/usr/local/bin/obeos-sync", "--linux")]
+    assert capsys.readouterr().out == ""
+
+
 def test_one_failure_does_not_stop_the_other_system(monkeypatch, calls, capsys):
     def fail():
         raise sync.SyncError("no network")
