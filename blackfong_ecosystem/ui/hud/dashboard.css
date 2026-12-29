@@ -530,6 +530,21 @@ textarea {
   overflow: hidden auto;
 }
 
+/* On the chat tab the conversation gets the height; the rest is one click away. */
+.center-rail:has(#operatorMode.active) .workspace-header {
+  display: none;
+}
+
+.ribbon-block:not(:has(.ribbon-details[open])) {
+  flex: 0 0 auto !important; /* a height dragged earlier is for the open ribbon */
+  height: auto !important;
+}
+
+.ribbon-details > summary {
+  cursor: pointer;
+  color: var(--text-dim);
+}
+
 .brain-pill-row {
   display: flex;
   flex-wrap: wrap;
@@ -624,7 +639,7 @@ textarea {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   flex: 1 1 auto;
-  min-height: 320px;
+  min-height: 0;
 }
 
 .chat-workspace,
@@ -673,7 +688,7 @@ textarea {
 
 .messages-panel {
   flex: 1 1 auto;
-  min-height: 220px;
+  min-height: 0;
   overflow-y: auto;
   padding-right: 6px;
 }
@@ -682,7 +697,6 @@ textarea {
   border-radius: 16px;
   padding: 12px;
   border: 1px solid var(--line);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
   line-height: 1.52;
@@ -738,7 +752,7 @@ textarea {
 
 .composer-shell textarea {
   resize: vertical;
-  min-height: 92px;
+  min-height: 60px;
   max-height: 220px;
 }
 
@@ -1363,6 +1377,28 @@ body[data-viewport-bucket="mobile"] .right-rail.floating-rail {
   }
 
   .status-caption {
+    display: none;
+  }
+}
+
+/* Short or narrow windows: spend the height on the conversation instead of the title card. */
+@media (max-height: 860px), (max-width: 1099px) {
+  .brand-kicker,
+  .brand-copy {
+    display: none;
+  }
+
+  .brand-block {
+    padding: 8px 14px;
+  }
+
+  .brand-title {
+    margin: 0;
+    font-size: 18px;
+  }
+
+  .composer-shell .section-kicker,
+  #operatorMode .conversation-panel .section-kicker {
     display: none;
   }
 }

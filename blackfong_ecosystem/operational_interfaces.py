@@ -2404,6 +2404,7 @@ class WebDashboard:
                 analysis_mode=analysis_mode,
                 transport=transport,
                 input_origin=input_origin,
+                include_memory=False,  # she has answered; repeating the recall would only delay the next message
             )
             if HAS_SOCKETIO and self.socketio:
                 self.socketio.emit("chat_complete", response_payload)
@@ -2478,6 +2479,7 @@ class WebDashboard:
         analysis_mode: str,
         transport: str,
         input_origin: str,
+        include_memory: bool = True,
     ) -> Dict[str, Any]:
         if not self._ensure_orchestrator():
             raise RuntimeError("Unified orchestrator is unavailable")
@@ -2524,6 +2526,7 @@ class WebDashboard:
                 "stream_callback": stream_callback,
             },
         )
+        self._publish_live_event("chat_turn_finished", {"request_id": request_id, "session_id": session_id})
         if "result" not in chat_payload:
             raise RuntimeError(chat_payload.get("error") or "Chat request was not admitted")
         result = chat_payload["result"]
@@ -2563,6 +2566,7 @@ class WebDashboard:
             result=result,
             agent_override=agent_override,
             transport=transport,
+            include_memory=include_memory,
         )
 
         state = self.request_states.setdefault(
@@ -2656,16 +2660,19 @@ class WebDashboard:
         result: Dict[str, Any],
         agent_override: Optional[str],
         transport: str,
+        include_memory: bool = True,
     ) -> Dict[str, Any]:
         selected_agent = str(result.get("selected_agent") or result.get("agent") or agent_override or "daise")
-        bundle = self.memory_service.build_context(
-            session_id=session_id,
-            query=message,
-            agent_name=selected_agent,
-            analysis_mode=str(result.get("analysis_mode") or "standard"),
-            request_id=request_id,
-            transport=transport,
-        )
+        bundle: Dict[str, Any] = {}
+        if include_memory:
+            bundle = self.memory_service.build_context(
+                session_id=session_id,
+                query=message,
+                agent_name=selected_agent,
+                analysis_mode=str(result.get("analysis_mode") or "standard"),
+                request_id=request_id,
+                transport=transport,
+            )
         try:
             self._publish_live_event(
                 "memory_retrieval",

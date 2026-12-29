@@ -233,8 +233,8 @@ class OperatorActionService:
         }
 
     def get_action(self, intent_id: str, *, expire_stale: bool = True) -> Optional[Dict[str, Any]]:
-        grouped = self._group_events(limit=1500)
-        events = grouped.get(str(intent_id))
+        # Looked up by id: scanning the latest events lost an action once 1500 unrelated ones had followed it.
+        events = self.event_store.list_events_with_payload_value(OPERATOR_INTENT_EVENT_TYPES, "intent_id", str(intent_id))
         if not events:
             return None
         return self._compose_action(str(intent_id), events, now=time.time() if expire_stale else None)

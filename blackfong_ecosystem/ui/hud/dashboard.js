@@ -60,6 +60,8 @@
     redamonStatus: null,
     verification: null,
     gpsStatus: null,
+    turn: null,
+    outbox: [],
     layout: {
       leftWidth: 300,
       rightWidth: 360,
@@ -386,6 +388,17 @@
     }
   }
 
+  function keepChatClearOnSmallScreens() {
+    // Here the side panels lie on top of the chat behind a dimmed page, so they open only when asked for.
+    const bucket = currentViewportBucket();
+    if (bucket !== "wide") {
+      state.layout.collapsedRight = true;
+    }
+    if (bucket === "narrow" || bucket === "mobile") {
+      state.layout.collapsedLeft = true;
+    }
+  }
+
   function loadCommandHistory() {
     try {
       const parsed = JSON.parse(window.localStorage.getItem(COMMAND_HISTORY_STORAGE_KEY) || "[]");
@@ -567,7 +580,47 @@
       }));
   }
 
-  async function fetchJSON(url, options) {
+  // A browser opens about six connections to one address. Dashboard refreshes used to fill them all, so the
+  // operator's next message waited in the browser, once for 66 seconds. They now share two; chat never waits.
+  const BACKGROUND_CONNECTIONS = 2;
+  const waitingRefreshes = new Map();
+  let runningRefreshes = 0;
+
+  function isConversationRequest(url, options) {
+    return (options?.method || "GET") !== "GET" || /^\/api\/(session|request|operator\/session)(\/|$)/.test(url);
+  }
+
+  function startWaitingRefreshes() {
+    if (state.turn && state.workspaceTab === "chat") {
+      return; // the model needs the whole processor while it answers; finishTurn starts these again
+    }
+    while (runningRefreshes < BACKGROUND_CONNECTIONS && waitingRefreshes.size) {
+      const [url, job] = waitingRefreshes.entries().next().value;
+      waitingRefreshes.delete(url);
+      runningRefreshes += 1;
+      requestJSON(url, job.options).then(job.resolve, job.reject).finally(() => {
+        runningRefreshes -= 1;
+        startWaitingRefreshes();
+      });
+    }
+  }
+
+  function fetchJSON(url, options) {
+    if (isConversationRequest(url, options)) {
+      return requestJSON(url, { priority: "high", ...options });
+    }
+    const waiting = waitingRefreshes.get(url);
+    if (waiting) {
+      return waiting.promise; // the same refresh has not started yet, so its answer will be just as fresh
+    }
+    const job = { options };
+    job.promise = new Promise((resolve, reject) => Object.assign(job, { resolve, reject }));
+    waitingRefreshes.set(url, job);
+    startWaitingRefreshes();
+    return job.promise;
+  }
+
+  async function requestJSON(url, options) {
     const started = performance.now();
     const action = `${options?.method || "GET"} ${url}`;
     try {
@@ -955,6 +1008,7 @@
         state.sessionId = button.dataset.sessionId;
         state.requestId = null;
         state.localMessages = [];
+        state.streamingReply = null;
         refreshSessionSurfaces();
       });
     });
@@ -1046,6 +1100,7 @@
         streaming: !state.streamingReply.complete,
       });
     }
+    state.outbox.filter((item) => item.sessionId === state.sessionId).forEach((item) => combined.push(item.message));
     el.messagesPanel.innerHTML = combined.length
       ? combined
           .map((message, index) => {
@@ -2064,6 +2119,26 @@
       refreshCognition().catch(() => {});
       return;
     }
+    if (eventType === "chat_turn_finished" || eventType === "chat_complete" || eventType === "chat_error") {
+      finishTurn(payload.request_id);
+    }
+    if (eventType.startsWith("chat_") && payload.session_id && state.sessionId && payload.session_id !== state.sessionId) {
+      return; // another conversation, such as Telegram, must not take over this one
+    }
+    if (eventType === "chat_complete" && (payload.error || payload.result?.error)) {
+      state.localMessages.push({
+        role: "assistant",
+        text: `I couldn't answer that: ${payload.error || payload.result.error}`,
+        timestamp: Date.now() / 1000,
+        requestId: payload.request_id,
+      });
+    }
+    if (state.turn && payload.request_id && payload.request_id !== state.turn.requestId && /^(chat|agent)_/.test(eventType)) {
+      if (eventType === "chat_complete") {
+        refreshMessages().catch(() => {}); // the previous answer is stored; the current one carries on
+      }
+      return;
+    }
     if (eventType === "chat_token") {
       if (payload.request_id) {
         state.requestId = payload.request_id;
@@ -2074,8 +2149,9 @@
       updateConversationStatus("streaming", "streaming");
       state.streamingReply = {
         text: payload.text || `${(state.streamingReply && state.streamingReply.text) || ""}${payload.token || ""}`,
-        timestamp: Date.now() / 1000,
+        timestamp: (state.streamingReply && state.streamingReply.timestamp) || Date.now() / 1000,
         complete: false,
+        requestId: payload.request_id || state.requestId,
       };
       renderMessages({ messages: state.lastRenderedMessages || [] });
       return;
@@ -2160,7 +2236,7 @@
       setTransportState("sse", "connected");
     };
 
-    ["transport", "heartbeat", "metrics_update", "cognition_snapshot", "cognition_delta", "cognition_focus", "cognition_fault", "chat_phase", "chat_token", "agent_report", "agent_selection", "chat_complete", "chat_error", "operator_action"].forEach((eventType) => {
+    ["transport", "heartbeat", "metrics_update", "cognition_snapshot", "cognition_delta", "cognition_focus", "cognition_fault", "chat_phase", "chat_token", "chat_turn_finished", "agent_report", "agent_selection", "chat_complete", "chat_error", "operator_action"].forEach((eventType) => {
       source.addEventListener(eventType, (event) => {
         try {
           handleLiveEvent(eventType, JSON.parse(event.data || "{}"));
@@ -2249,8 +2325,22 @@
       renderMessages({ messages: [] });
       return;
     }
-    const payload = await fetchJSON(`/api/session/${encodeURIComponent(state.sessionId)}/messages`);
-    state.localMessages = [];
+    const sessionId = state.sessionId;
+    let payload;
+    try {
+      payload = await fetchJSON(`/api/session/${encodeURIComponent(sessionId)}/messages`);
+    } catch (error) {
+      payload = { messages: [] }; // a new conversation is not stored until its first message
+    }
+    if (sessionId !== state.sessionId) {
+      return;
+    }
+    // Keep on screen whatever is not in the stored conversation yet.
+    const stored = new Set((payload.messages || []).map((item) => `${item.role}:${item.metadata?.request_id}`));
+    state.localMessages = state.localMessages.filter((item) => !stored.has(`${item.role}:${item.requestId}`));
+    if (state.streamingReply && stored.has(`assistant:${state.streamingReply.requestId}`)) {
+      state.streamingReply = null;
+    }
     renderMessages(payload);
   }
 
@@ -2435,12 +2525,95 @@
   }
 
   function beginLocalUserMessage(text) {
-    state.localMessages.push({
-      role: "user",
-      text,
-      timestamp: Date.now() / 1000,
-    });
-    renderMessages({ messages: [] });
+    const previous = state.streamingReply;
+    if (previous && previous.text) {
+      state.localMessages.push({ role: "assistant", text: previous.text, timestamp: previous.timestamp, requestId: previous.requestId });
+    }
+    const message = { role: "user", text, timestamp: Date.now() / 1000 };
+    state.localMessages.push(message);
+    return message;
+  }
+
+  function finishTurn(requestId) {
+    if (!state.turn) {
+      return;
+    }
+    if (!state.turn.requestId) {
+      state.turn.finishedEarly.add(requestId); // the answer overtook the reply to the send itself
+      return;
+    }
+    if (state.turn.requestId !== requestId) {
+      return;
+    }
+    window.clearInterval(state.turn.watch);
+    state.turn = null;
+    sendNextMessage();
+    startWaitingRefreshes();
+  }
+
+  // One message at a time: anything typed while she is answering waits here, in order, and stays visible.
+  async function sendNextMessage() {
+    if (state.turn || !state.outbox.length) {
+      return;
+    }
+    const { text, sessionId, options } = state.outbox.shift();
+    const turn = { requestId: null, finishedEarly: new Set(), watch: null };
+    state.turn = turn;
+    const onScreen = sessionId === state.sessionId;
+    let sent = null;
+    if (onScreen) {
+      sent = beginLocalUserMessage(text);
+      state.requestId = null;
+      state.streamingReply = { text: "", timestamp: Date.now() / 1000, complete: false };
+      renderMessages({ messages: state.lastRenderedMessages || [] });
+    }
+    try {
+      const payload = await fetchJSON("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, session_id: sessionId, transport: "hud", input_origin: "hud", background: true, ...options }),
+      });
+      turn.requestId = payload.request_id;
+      if (onScreen && sessionId === state.sessionId) {
+        state.outbox.filter((item) => item.sessionId === sessionId).forEach((item) => { item.sessionId = payload.session_id; });
+        state.sessionId = payload.session_id;
+        state.requestId = payload.request_id;
+        sent.requestId = payload.request_id;
+        renderTrace({
+          phase: payload.phase,
+          status: payload.status === "accepted" ? "pending" : payload.status,
+          phase_message: payload.message,
+          events: [],
+          reports: [],
+        });
+        startTracePolling();
+      }
+      refreshSessions().catch(() => {});
+      if (turn.finishedEarly.has(payload.request_id)) {
+        finishTurn(payload.request_id);
+        return;
+      }
+      // The live stream normally reports the end; this covers a dropped connection.
+      turn.watch = window.setInterval(async () => {
+        const trace = await fetchJSON(`/api/request/${encodeURIComponent(payload.request_id)}/trace`).catch(() => null);
+        if (trace && (trace.status === "complete" || trace.status === "error")) {
+          refreshMessages().catch(() => {});
+          finishTurn(payload.request_id);
+        }
+      }, 10000);
+    } catch (error) {
+      showToast(error.message, "error");
+      state.turn = null;
+      if (sent && sessionId === state.sessionId) {
+        state.localMessages = state.localMessages.filter((item) => item !== sent);
+        renderMessages({ messages: state.lastRenderedMessages || [] });
+      }
+      if (!el.chatInput.value) {
+        el.chatInput.value = text; // not sent, so give the words back
+      }
+      startWaitingRefreshes();
+      sendNextMessage();
+    }
   }
 
   async function submitInput() {
@@ -2454,39 +2627,15 @@
       return;
     }
 
-    beginLocalUserMessage(text);
-    state.requestId = null;
-    state.streamingReply = { text: "", timestamp: Date.now() / 1000, complete: false };
+    state.outbox.push({
+      text,
+      sessionId: state.sessionId,
+      message: { role: "user", text, timestamp: Date.now() / 1000 },
+      options: { agent: el.agentSelect.value || undefined, analysis_mode: el.analysisSelect.value || "standard" },
+    });
+    setMode("operator");
     renderMessages({ messages: state.lastRenderedMessages || [] });
-    try {
-      const payload = await fetchJSON("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: text,
-          session_id: state.sessionId,
-          agent: el.agentSelect.value || undefined,
-          analysis_mode: el.analysisSelect.value || "standard",
-          transport: "hud",
-          input_origin: "hud",
-          background: true,
-        }),
-      });
-      state.sessionId = payload.session_id;
-      state.requestId = payload.request_id;
-      renderTrace({
-        phase: payload.phase,
-        status: payload.status === "accepted" ? "pending" : payload.status,
-        phase_message: payload.message,
-        events: [],
-        reports: [],
-      });
-      setMode("operator");
-      refreshSessions().catch(() => {});
-      startTracePolling();
-    } catch (error) {
-      showToast(error.message, "error");
-    }
+    sendNextMessage();
   }
 
   function startTracePolling() {
@@ -2528,9 +2677,11 @@
   }
 
   async function newSession() {
-    state.sessionId = null;
+    // Named here: with no name the page and the hub both fall back to the latest conversation.
+    state.sessionId = window.crypto?.randomUUID ? window.crypto.randomUUID() : `hud-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     state.requestId = null;
     state.localMessages = [];
+    state.streamingReply = null;
     setWorkspaceTab("chat");
     renderMessages({ messages: [] });
     renderTrace({ phase: "idle", status: "idle", events: [], reports: [] });
@@ -2945,8 +3096,10 @@
       showToast("HUD layout reset.", "success");
     }));
     el.chatInput.addEventListener("keydown", async (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      // Enter sends, as in any chat. Shift+Enter starts a new line.
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
+        event.stopPropagation(); // the page-wide Ctrl+Enter shortcut would send it a second time
         await submitInput();
       }
     });
@@ -3106,10 +3259,13 @@
     setLayer(state.layer);
     setDrawerTab(state.drawerTab);
     setWorkspaceTab(state.workspaceTab);
+    keepChatClearOnSmallScreens(); // after setDrawerTab, which opens the drawer
+    applyLayoutState();
     updateViewportState();
     renderTrace({ phase: "idle", status: "idle", events: [], reports: [] });
     setTransportState("polling", "starting");
     connectLiveStream();
+    refreshMessages().catch(() => {}); // open on the conversation in progress, not an empty page
     await Promise.all([refreshCommands(), generalRefresh(), refreshKeyboardShortcuts()]);
     debugHudLog("B", "dashboard.js:init", "HUD init complete", { workspaceTab: state.workspaceTab });
     window.requestAnimationFrame(() => logChatLayoutState("dashboard.js:init"));

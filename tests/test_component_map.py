@@ -79,7 +79,8 @@ def test_the_map_is_sent_without_extra_headings_and_answered_steadily():
     agent = object.__new__(JARVISAgent)
     hit = {"id": "component:obeos_ecosystem.toml#LampLighter"}
     assert agent._backend_options({"memory_context": {"knowledge_hits": [hit]}})["temperature"] == 0.2
-    assert "temperature" not in agent._backend_options({"memory_context": {"knowledge_hits": [{"id": "other"}]}})
+    ordinary = agent._backend_options({"memory_context": {"knowledge_hits": [{"id": "other"}]}})
+    assert ordinary["temperature"] > 0.2, "conversation is livelier than recorded facts"
 
 
 @pytest.mark.parametrize("question", ["what starts LampLighter?", "how is LampLighter started?"])
