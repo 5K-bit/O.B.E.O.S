@@ -7,8 +7,11 @@ O.B.E.O.S reads tuning knobs from `BLACKFONG_*` environment variables. Defaults 
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `BLACKFONG_OLLAMA_URL` | Ollama base URL | `http://localhost:11434` |
+| `BLACKFONG_DAISE_MODEL` | The model D.A.I.S.E. talks with | `gemma4-heretic:latest` |
+| `BLACKFONG_DAISE_FALLBACK_MODEL` | Used when her model is not installed or fails | `llama3.2:3b` |
+| `BLACKFONG_DAISE_TEMPERATURE` | How varied her conversation is (recorded facts always use `0.2`) | `0.7` |
 | `BLACKFONG_DAISE_NUM_GPU` | Number of model layers offloaded to GPU (`0` CPU-only, `-1` Ollama auto) | `0` |
-| `BLACKFONG_DAISE_KEEP_ALIVE` | How long her model stays in memory after a reply, for example `30m`. A negative value keeps it (about 3 GB for `llama3.2:3b`), and the hub loads it again if something unloads it | `-1m` |
+| `BLACKFONG_DAISE_KEEP_ALIVE` | How long her model stays in memory after a reply, for example `30m`. A negative value keeps it (about 3 GB for `llama3.2:3b`, more for her default model), and the hub loads it again if something unloads it | `-1m` |
 | `BLACKFONG_DAISE_NUM_THREAD` | Processor threads for her model (`0` lets Ollama choose) | every thread on a processor with 8 or fewer, else `0` |
 | `BLACKFONG_OLLAMA_MODEL` | Legacy default model tag | `llama3.2:3b` |
 | `BLACKFONG_FAST_MODEL` | Fast chat model | `llama3.2:3b` |
