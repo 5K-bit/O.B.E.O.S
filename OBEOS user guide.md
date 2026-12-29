@@ -53,8 +53,10 @@ python desktop_shell.py
 ```
 
 Normal chat also requires the local Ollama service and the configured default
-model, `llama3.2:3b`. Confirm it with `ollama list`; if the model is missing,
-pull it once with `ollama pull llama3.2:3b`. Python package installation does
+model, `gemma4-heretic:latest`. Confirm it with `ollama list`. On a machine without
+it, D.A.I.S.E. uses `llama3.2:3b` instead (`ollama pull llama3.2:3b`), which holds a
+conversation noticeably worse. `BLACKFONG_DAISE_MODEL` selects another model. To hear
+her without adding to her memory, run `python tools/talk_to_daise.py --chat`. Python package installation does
 not install the model. Workspace warms the selected model during startup; you
 can send your first message immediately and it will be sent when warmup finishes.
 If warmup fails, Workspace still makes one normal chat attempt. See
