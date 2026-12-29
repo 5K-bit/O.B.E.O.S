@@ -18,12 +18,16 @@ class FileChatIntent:
 _PROPOSAL_ID_PATTERN = re.compile(r"\bproposal\s+([a-z0-9_-]{6,24})\b", re.IGNORECASE)
 _ROLLBACK_PHRASE_PATTERN = re.compile(r"\bROLLBACK\s+([A-Za-z0-9_-]{6,24})\b")
 _CODE_BLOCK_PATTERN = re.compile(r"```(?:[^\n`]*)\n([\s\S]*?)```", re.MULTILINE)
+# A whole fenced block, up to a closing fence at least as long as the opening one, or the end of the text.
+_FENCED_CODE_PATTERN = re.compile(r"^[ \t]*(`{3,})[^`\n]*\n.*?(?:^[ \t]*\1`*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
 _WINDOWS_PATH_PATTERN = re.compile(r"([A-Za-z]:\\[^\n`\"]+)")
 _RELATIVE_PATH_PATTERN = re.compile(r"((?:\.{1,2}[\\/]|[\w .-]+[\\/])+[\w .-]+)")
 
 
 def parse_file_chat_intent(user_input: str) -> Optional[FileChatIntent]:
-    text = str(user_input or "").strip()
+    full_text = str(user_input or "").strip()
+    # Code the operator pasted is something to talk about, not a command. It only supplies file content.
+    text = _FENCED_CODE_PATTERN.sub("", full_text).strip()
     lower = text.lower()
     if not text:
         return None
@@ -64,7 +68,7 @@ def parse_file_chat_intent(user_input: str) -> Optional[FileChatIntent]:
         return FileChatIntent(action="read", path=explicit_path)
 
     if explicit_path and _looks_like_propose_request(lower):
-        proposed_content = _extract_proposed_content(text)
+        proposed_content = _extract_proposed_content(full_text)
         return FileChatIntent(
             action="propose",
             path=explicit_path,

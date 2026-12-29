@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from flask import Flask, Response, jsonify, render_template_string, request, send_from_directory, stream_with_context
+from flask import Flask, Response, jsonify, redirect, render_template_string, request, send_from_directory, stream_with_context
 
 try:
     from flask_socketio import SocketIO, emit
@@ -55,6 +55,12 @@ from blackfong_ecosystem.device_registry import (
 )
 from blackfong_ecosystem.file_scope_service import FileScopeService
 from blackfong_ecosystem.file_workflow import FileWorkflowService
+from blackfong_ecosystem.hub_access import (
+    PUBLIC_ENDPOINTS,
+    SELF_AUTHORIZED_ENDPOINTS,
+    is_cross_site_request,
+    is_direct_local_request,
+)
 from blackfong_ecosystem.hub_port import refuse_shared_port
 from blackfong_ecosystem.identity_semantics import identity_registry
 from blackfong_ecosystem.memory_lifecycle_management import memory_lifecycle_manager
@@ -638,11 +644,35 @@ class WebDashboard:
 
         return requested
 
-    def _authorize_device_report(self) -> bool:
+    @staticmethod
+    def _agent_token_from_headers() -> Optional[str]:
         token = request.headers.get("X-Sentinel-Agent-Token") or request.headers.get("X-Blackfong-Agent-Token")
         auth_header = request.headers.get("Authorization", "")
         if not token and auth_header.lower().startswith("bearer "):
             token = auth_header[7:].strip()
+        return token
+
+    def _caller_is_trusted(self) -> bool:
+        return (
+            is_direct_local_request(request)
+            or self._legion_session() is not None
+            or self.legion_auth.validate_agent_token(self._agent_token_from_headers())
+        )
+
+    def _guard_request(self) -> Optional[Any]:
+        """Refuse callers that are neither on this PC nor paired. Runs before every route."""
+        if request.endpoint in PUBLIC_ENDPOINTS:
+            return None
+        if request.path.startswith("/api/") and is_cross_site_request(request):
+            return jsonify({"status": "forbidden", "reason_code": "cross_site_request"}), 403
+        if request.endpoint in SELF_AUTHORIZED_ENDPOINTS or self._caller_is_trusted():
+            return None
+        if request.endpoint == "dashboard":
+            return redirect("/legion")
+        return self._legion_unauthorized()
+
+    def _authorize_device_report(self) -> bool:
+        token = self._agent_token_from_headers()
         payload = request.get_json(silent=True) or {}
         token = token or payload.get("token")
         return self.legion_auth.validate_agent_token(token) or self._legion_session() is not None
@@ -804,6 +834,8 @@ class WebDashboard:
         return current
 
     def _setup_routes(self) -> None:
+        self.app.before_request(self._guard_request)
+
         @self.app.route("/hud-static/<path:filename>")
         def hud_static(filename: str):
             return send_from_directory(HUD_ASSET_ROOT, filename)
@@ -2307,6 +2339,9 @@ class WebDashboard:
 
         @self.socketio.on("connect")
         def handle_connect():
+            # Socket traffic does not pass through before_request.
+            if is_cross_site_request(request) or not self._caller_is_trusted():
+                return False
             self.connected_dashboard_clients += 1
             emit("metrics_update", self.metrics.to_dict())
             snapshot = self._build_cognition_snapshot(
