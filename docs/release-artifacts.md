@@ -72,6 +72,8 @@ For WSL, a server or a test machine, install without the desktop:
 sudo bash opt/obeos/bin/bootstrap-kubuntu-guest.sh headless
 ```
 
+After that, `obeos-sync` keeps it up to date. See [obeos-sync.md](obeos-sync.md).
+
 ### 5. Remaster scaffold
 
 Primary artifact:
