@@ -44,8 +44,9 @@ not, it goes in the parking lot.
 | Project | Completed | Benchmark |
 |---|---|---|
 | **Frame glasses, talk to D.A.I.S.E.** (Brilliant Labs Frame, BLACKFONG as the server) | 2026-12-26, accepted by the operator after a live test | 3 of 3 spoken questions heard correctly and answered on the lens, 3.9-6.9 s after recording ended (about 53 s on 2026-12-25). "Speak now" in about 0.3 s |
+| **Bumble, the desktop bee** (a cartoon bee that flies around the Windows desktop and lists files that could be deleted; standalone in `C:\Users\New User\bumble`, started with `bee`, not connected to O.B.E.O.S. or D.A.I.S.E.) | 2026-12-29, marked complete by the operator, who approved the bee's look and movement live | 50 of 50 tests pass. Two made-up files recycled and restored from the Recycle Bin. First real scan: 440 files in 1 s, 6 findings (182 MB). About 1.4% of the PC's CPU while flying. Not tried for real: starting at Windows sign-in, a real full-screen app, online-only cloud files |
 
-Accepted as they are, not open work: recording can run to its 8 s cap instead of stopping when speech ends (2 of 3
+For the glasses, accepted as they are, not open work: recording can run to its 8 s cap instead of stopping when speech ends (2 of 3
 turns), the Bluetooth link dropped once with no known cause, and "look" does not see the photo. Details:
 [`frame-home-server.md`](frame-home-server.md).
 
