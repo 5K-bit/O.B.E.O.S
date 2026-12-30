@@ -110,6 +110,10 @@ If warmup fails, Workspace still makes one normal chat attempt. See
 [`docs/DAISE-LOCAL-RECOVERY.md`](docs/DAISE-LOCAL-RECOVERY.md) for recovery and
 [`docs/operator-env.md`](docs/operator-env.md) for model runtime settings.
 
+In WSL, `tools/daise-wsl.sh` opens her chat page on the model Windows is already
+running, instead of loading a second copy. Set `BLACKFONG_WINDOWS_PYTHON` to a
+Windows `python.exe` first, as a `/mnt/...` path.
+
 `verify automated` runs the full pytest suite and is a maintainer check, not a
 normal startup step. Run it when validating a code change:
 
