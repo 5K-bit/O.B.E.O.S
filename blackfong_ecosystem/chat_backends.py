@@ -34,24 +34,50 @@ def fold_turn_notes(messages: Sequence[Dict[str, str]]) -> list[Dict[str, str]]:
     kept = [items[0]] + [m for m in items[1:-1] if m.get("role") != "system"]
     final = items[-1]
     final["content"] = (
-        "[Private notes, not written by the user]\n" + "\n\n".join(notes)
-        + "\n[End of notes]\n\n" + str(final.get("content") or "")
+        "[Private background, not written by the user. It is not the topic; do not mention it.]\n" + "\n\n".join(notes)
+        + "\n[End of background. Reply to this message:]\n\n" + str(final.get("content") or "")
     )
     return [*kept, final]
 
 
 # The conversation most recently read ahead of time: (base URL, request).
 _last_prime: Optional[tuple[str, Dict[str, Any]]] = None
+# The read-ahead in progress: (its conversation, its connection).
+_running_prime: Optional[tuple[List[Dict[str, str]], Any]] = None
+# Reading a whole conversation takes minutes on a laptop CPU. Giving up sooner throws the work away, and
+# the next reply then starts from nothing.
+PRIME_READ_SECONDS = 300.0
 
 
 def repeat_last_prime() -> None:
     """Read the latest conversation (again), after something else has used the model."""
     if _last_prime is None:
         return
+    global _running_prime
     base_url, payload = _last_prime
+    running = None
     try:
-        with client_for(base_url, timeout=httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=2.0)) as client:
+        timeout = httpx.Timeout(connect=2.0, read=PRIME_READ_SECONDS, write=10.0, pool=2.0)
+        with client_for(base_url, timeout=timeout) as client:
+            _running_prime = running = (list(payload["messages"][:-1]), client)
             client.post(f"{base_url}/api/chat", json=payload)
+    except Exception:
+        pass
+    finally:
+        if running is not None and _running_prime is running:
+            _running_prime = None
+
+
+def stop_unrelated_prime(messages: Sequence[Dict[str, str]]) -> None:
+    """Free the model for a turn from another conversation.
+
+    Reading ahead for this same conversation is work the turn needs anyway, so that is left to finish.
+    """
+    running = _running_prime
+    if running is None or list(messages[:len(running[0])]) == running[0]:
+        return
+    try:
+        running[1].close()
     except Exception:
         pass
 
@@ -436,6 +462,7 @@ class OllamaChatBackend(BaseChatBackend):
         if "temperature" in options:
             payload["options"]["temperature"] = float(options["temperature"])
         timeout = httpx.Timeout(connect=5.0, read=effective_timeout, write=30.0, pool=5.0)
+        stop_unrelated_prime(messages_list)
         wall_started = time.perf_counter()
         parts: list[str] = []
         first_token_ms: float | None = None

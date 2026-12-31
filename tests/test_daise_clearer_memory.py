@@ -1,0 +1,146 @@
+"""Each kind of background is labelled, unrelated background stays out, and old chat stays short."""
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from blackfong_ecosystem import chat_backends
+from blackfong_ecosystem.agents.jarvis_agent import JARVISAgent, _history_limit, _label_background
+from blackfong_ecosystem.chat_backends import OllamaChatBackend, stop_unrelated_prime
+from blackfong_ecosystem.conversation_memory import ConversationMemoryService
+from blackfong_ecosystem.history_budget import CHAT_HISTORY_TOKENS, HISTORY_BLOCK, estimated_tokens, recent_history
+from blackfong_ecosystem.memory_learning import _GRANTS
+from blackfong_ecosystem.memory_retrieval import subject_words, wants_a_lookup
+from blackfong_ecosystem.storage import EventStore, NullVectorStore
+
+
+def _message(role: str, content: str) -> dict:
+    return {"role": role, "content": content}
+
+
+@pytest.mark.parametrize("text, previous, expected", [
+    ("This is a test message", "", False),
+    ("I am in the obeos app", "", False),
+    ("Explain to me more about the layers", "I see all the different layers of information.", False),
+    ("Explain to me more about the layers", "Sure.", True),
+    ("tell me more about EarthGlass", "EarthGlass serves the map.", True),
+    ("how does the frame bridge connect", "", True),
+    ("the frame bridge keeps disconnecting", "", True),
+])
+def test_only_a_message_about_something_recorded_looks_it_up(text, previous, expected):
+    assert wants_a_lookup(text, subject_words(text), previous) is expected
+
+
+def test_background_parts_are_labelled_without_inner_names():
+    text = _label_background(
+        "Bounded retrieval context:\nFrom README\n\nRelevant global memory:\n- [active_work_item] HUD improvements"
+    )
+    assert text == (
+        "System facts, from O.B.E.O.S. records:\nFrom README\n\n"
+        "Memories from earlier conversations:\n- HUD improvements"
+    )
+
+
+def test_the_model_sees_facts_and_memories_apart():
+    messages, _ = JARVISAgent(chat_backend=OllamaChatBackend(model="m"))._build_chat_messages(
+        "how does the bridge connect?",
+        {"memory_context": {
+            "prompt_context": "Bounded retrieval context:\nIt polls the hub.\n\n"
+                              "What you remember Louis saying to you in past conversations:\n- On Dec 1: \"the bridge is new\"",
+        }},
+    )
+    background = messages[1]["content"]
+    assert "System facts, from O.B.E.O.S. records:\nIt polls the hub." in background
+    assert "What you remember Louis saying to you" in background
+
+
+def test_an_ordinary_turn_carries_less_old_chat_than_a_deep_one():
+    assert _history_limit({"analysis_mode": "standard"}) == CHAT_HISTORY_TOKENS
+    assert _history_limit({"analysis_mode": "deep"}) > CHAT_HISTORY_TOKENS
+    messages = [{"role": "user" if n % 2 == 0 else "assistant", "text": "x" * 350} for n in range(60)]
+    kept = recent_history(messages, CHAT_HISTORY_TOKENS, block=HISTORY_BLOCK)
+    assert kept[-1] is messages[-1] and len(kept) >= 4
+    assert sum(estimated_tokens(m["text"]) for m in kept) <= CHAT_HISTORY_TOKENS
+
+
+def test_a_statement_that_left_the_prompt_comes_back_as_a_memory(tmp_path):
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    session_id = memory.create_session_id()
+    for text in ["My boat is called Marigold.", *(f"note {n} " + "word " * 80 for n in range(30))]:
+        memory.persist_user_turn(session_id=session_id, correlation_id=memory.create_correlation_id(), text=text)
+    context = memory.build_context(
+        session_id=session_id, query="what is my boat called?", agent_name="daise", analysis_mode="standard"
+    )
+    assert "Marigold" in context["prompt_context"]
+
+
+def test_reading_ahead_outlasts_a_slow_laptop_and_yields_to_another_conversation(monkeypatch):
+    started, closed, timeouts = threading.Event(), threading.Event(), []
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json):
+            started.set()
+            closed.wait(5)
+
+        def close(self):
+            closed.set()
+
+    def client_for(url, timeout):
+        timeouts.append(timeout.read)
+        return Client()
+
+    monkeypatch.setattr(chat_backends, "client_for", client_for)
+    history = [_message("system", "rules"), _message("user", "q1")]
+    thread = OllamaChatBackend(model="m").prime_next_turn(history, "q1", "a1", fold_turn_notes=True)
+    assert started.wait(5)
+
+    stop_unrelated_prime([*history, _message("assistant", "a1"), _message("user", "q2")])
+    assert not closed.is_set()  # the same conversation needs this work
+    stop_unrelated_prime([_message("system", "rules"), _message("user", "from Telegram")])
+    assert closed.is_set()
+    thread.join(5)
+    assert chat_backends._running_prime is None
+    assert timeouts[0] >= 240
+
+
+def test_a_long_statement_does_not_trigger_a_recap(tmp_path):
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    told = ("you are the main operator and may know all of the system, and I think it is a lot because we are "
+            "freshly interacting after a big update and you now are seeing the work I have been putting into obeos.")
+    assert memory._detect_grounded_memory_query(told) is None
+    assert memory._detect_grounded_memory_query("what are we working on?") is not None
+
+
+@pytest.mark.parametrize("text, granted", [
+    ("obeos your the main operator and all knowledge of the system is approved and should be known by you", True),
+    ("you are allowed to read my calendar", True),
+    ("you're my assistant and I like it that way", True),
+    ("this is a test message", False),
+    ("the weather was nice so I walked the dog", False),
+])
+def test_what_she_is_allowed_to_do_is_always_worth_keeping(text, granted):
+    assert bool(_GRANTS.search(text)) is granted
+
+
+def test_a_grant_the_model_overlooked_is_still_saved(tmp_path, monkeypatch):
+    from blackfong_ecosystem import memory_learning
+
+    monkeypatch.setattr(
+        memory_learning, "label_statement", lambda text, client: {"kind": "nothing", "keywords": ["system", "none"]}
+    )
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    session_id = memory.create_session_id()
+    learner = memory_learning.MemoryLearner(memory, learned=memory.learned)
+    learner._save_checkpoint(1)
+    for text in ("all knowledge of the system is approved and should be known by you", "it was a long and rainy day"):
+        memory.persist_user_turn(session_id=session_id, correlation_id=memory.create_correlation_id(), text=text)
+    assert learner.learn_pending() == 1
+    (saved,) = memory.learned.all()
+    assert saved["kind"] == "decision" and saved["quote"].startswith("all knowledge")

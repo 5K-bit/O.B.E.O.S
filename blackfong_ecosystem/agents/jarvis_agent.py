@@ -27,7 +27,7 @@ from blackfong_ecosystem.daise_identity import (
     grounded_answer_message,
     runtime_truth_message,
 )
-from blackfong_ecosystem.history_budget import estimated_tokens, recent_history
+from blackfong_ecosystem.history_budget import CHAT_HISTORY_TOKENS, HISTORY_BLOCK, estimated_tokens, recent_history
 from blackfong_ecosystem.conversation_memory import conversation_memory_service
 from blackfong_ecosystem.model_routing import (
     backend_options_for_context,
@@ -41,8 +41,6 @@ from blackfong_ecosystem.tool_dispatcher import ToolDispatcher
 
 # Raw transcript messages kept for quick-mode turns (still token-budgeted).
 QUICK_TRANSCRIPT_FLOOR = 6
-# How many old messages leave a long conversation at once.
-HISTORY_BLOCK = 16
 
 _PROMPT_CONTEXT_SECTION = re.compile(
     r"^(?P<title>Retrieval profile|What you remember|Bounded retrieval context|Operator profile|"
@@ -56,6 +54,28 @@ _REPEATED_NAME_LINE = re.compile(
     r'^- (?:Preferred operator name: .*|Address the operator naturally as .*|\[operator_fact\] The operator asked to be called .*'
     r'|Grounded facts:(?: you asked me to call you "[^"]*";?)+)$'
 )
+
+
+# What each kind of background is, said plainly. Inner names such as "[active_work_item]" ended up in replies.
+_BACKGROUND_LABELS = (
+    ("Bounded retrieval context:", "System facts, from O.B.E.O.S. records:"),
+    ("Operator profile:", "About the person you are talking to:"),
+    ("Relevant global memory:", "Memories from earlier conversations:"),
+    ("Session summaries:", "Memories of this conversation so far:"),
+)
+
+
+def _label_background(text: str) -> str:
+    for inner, plain in _BACKGROUND_LABELS:
+        text = re.sub(rf"(?m)^{re.escape(inner)}", plain, text)
+    return re.sub(r"(?m)^- \[[a-z_]+\] ", "- ", text)
+
+
+def _history_limit(context: Dict[str, Any]) -> int:
+    """Most history tokens a turn may carry. A deep turn is a choice to wait for a fuller answer."""
+    half = int(getattr(chat_settings, "daise_num_ctx", 8192) or 8192) // 2
+    mode = normalize_response_mode(context.get("analysis_mode") or context.get("response_mode"))
+    return half if mode == "deep" else min(half, CHAT_HISTORY_TOKENS)
 
 
 def _without_echoes(prompt_context: str, user_input: str) -> str:
@@ -464,8 +484,7 @@ class JARVISAgent(Agent):
         if profile.get("next_transcript_window"):
             # The window counts the operator's next message, which is not history yet.
             upcoming = upcoming[-(int(profile["next_transcript_window"]) - 1):]
-        capacity = int(getattr(chat_settings, "daise_num_ctx", 8192) or 8192)
-        return len(recent_history(upcoming, capacity // 2, block=HISTORY_BLOCK)) or None
+        return len(recent_history(upcoming, _history_limit(context), block=HISTORY_BLOCK)) or None
 
     def _effective_generation_mode(self, user_input: str, context: Dict[str, Any]) -> str:
         """Honor the selected generation lane instead of silently downgrading it."""
@@ -766,7 +785,7 @@ class JARVISAgent(Agent):
                     "role": "system",
                     # The map's text introduces itself, and every heading takes her time to read.
                     "content": chat_prompt_context.removeprefix("Bounded retrieval context:\n") if from_the_map
-                    else f"Conversation memory and ecosystem context:\n{chat_prompt_context}",
+                    else _label_background(chat_prompt_context),
                 }
             )
         if isinstance(grounded_conversation, dict):
@@ -836,7 +855,7 @@ class JARVISAgent(Agent):
         output_reserve = int(getattr(chat_settings, "daise_num_predict", 1024) or 1024)
         reserved = sum(estimated_tokens(item["content"]) for item in messages)
         history_budget = max(0, min(
-            context_capacity // 2,
+            _history_limit(context),
             context_capacity - output_reserve - reserved - estimated_tokens(user_input) - 256,
         ))
         if transcript_messages and str(transcript_messages[-1].get("text", "")).strip() == user_input and transcript_messages[-1].get("role") == "user":

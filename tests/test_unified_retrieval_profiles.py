@@ -3797,7 +3797,7 @@ def test_jarvis_leaves_the_stance_out_and_keeps_operator_facts() -> None:
     )
 
     combined = "\n".join(str(item.get("content") or "") for item in messages)
-    assert "The operator, the person you are talking to, is Mira." in messages[0]["content"]
+    assert "The person you are talking to is Mira." in messages[0]["content"]
     assert combined.count("Mira") == 1
     assert "Operator role: system owner." in combined
     assert "Current shared focus" not in combined

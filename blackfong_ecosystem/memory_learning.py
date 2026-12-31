@@ -42,6 +42,12 @@ SECRET = re.compile(
 )
 # Carried out when said; see DAISE._memory_command.
 _MEMORY_COMMAND = re.compile(r"(?:\S+\s+){0,2}(?:remember|forget)\b", re.IGNORECASE)
+# What the assistant may do or know. The model labels these "nothing" when they sit in a long, winding message.
+_GRANTS = re.compile(
+    r"\b(?:approved|authori[sz]ed|from now on|(?:you(?:'re| are|re)?|your) (?:also |now )?allowed|(?:you have|giv(?:e|ing) you) (?:my |full )*permission"
+    r"|you(?:'re| are|re|r)? (?:the|my) (?:main |primary |lead )?(?:operator|assistant))\b",
+    re.IGNORECASE,
+)
 SENTENCE_END = re.compile(r"(?<=[a-z0-9)\"'][.!?])\s+|\n+")
 
 _SCHEMA = {
@@ -346,6 +352,8 @@ class MemoryLearner:
                         continue
                     asked += 1
                     label = label_statement(sentence, client)
+                    if label.get("kind") not in KINDS and _GRANTS.search(sentence):
+                        label = {**label, "kind": "decision"}
                     if label.get("kind") in KINDS:
                         kept += self.learned.remember(
                             sentence,

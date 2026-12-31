@@ -24,7 +24,8 @@ CHAT_EVENT_TYPES = {"agent_query", "agent_response"}
 MEMORY_EVENT_TYPES = {"session_summary", "knowledge_ingested"}
 from .memory_persistence import MemoryPersistence, WORKFLOW_EVENT_TYPES
 from .memory_learning import LearnedMemory, MemoryLearner, recollection
-from .memory_retrieval import SemanticRetrieval, subject_words
+from .memory_retrieval import SemanticRetrieval, subject_words, wants_a_lookup
+from .history_budget import CHAT_HISTORY_TOKENS, HISTORY_BLOCK, recent_history
 from .spine_recall import SpineRecall, about_the_past, date_range, is_tool_session, names_a_subject
 
 # A work label needs a message that states work; most phrases do not.
@@ -522,7 +523,11 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             session_id=session_id,
             limit=recent_event_limit,
         )
-        learned_memories = self.recall_statements(query, session_messages=session_messages)
+        # Only the messages the prompt will really carry: an older one has to come back as a memory.
+        carried = session_messages if resolved_retrieval_profile != "standard" else recent_history(
+            session_messages, CHAT_HISTORY_TOKENS, block=HISTORY_BLOCK
+        )
+        learned_memories = self.recall_statements(query, session_messages=carried)
         looking_back = about_the_past(query)
         # Their own words answer a question about them; a project document that shares a word does not.
         personal = bool(learned_memories) and (looking_back or bool(_ABOUT_THEM.search(query)))
@@ -534,6 +539,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 or recall_kind is not None
                 or personal
                 or (looking_back and date_range(query, datetime.now()) is not None)
+            ),
+            previous_reply=next(
+                (str(message.get("text") or "") for message in reversed(session_messages)
+                 if message.get("role") == "assistant"), ""
             ),
         )
         grounded_knowledge_answer = None
@@ -2316,6 +2325,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             return None
         compact = re.sub(r"[^a-z0-9'\s]+", " ", normalized)
         compact = " ".join(compact.split())
+        if len(compact.split()) > 30 and "?" not in normalized:
+            return None  # Telling, not asking; a recap would talk over what was just said.
         tokens = set(self._tokenize(compact))
 
         operator_phrases = (
@@ -5555,11 +5566,13 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 )
             )
         if retrieval_profile == "standard":
-            # Ranking always returns something; an unrelated project only pulls a small model off the question.
+            # Ranking always returns something; an unrelated memory only pulls a small model off the question.
             subjects = subject_words(query)
+            looked_up = wants_a_lookup(query, subjects)
             global_memories = [
                 memory for memory in global_memories
-                if memory["memory_type"] != "active_work_item" or subjects & subject_words(memory["text"])
+                if memory["memory_type"] not in {"active_work_item", "session_summary"}
+                or looked_up and subjects & subject_words(memory["text"])
             ]
         if global_memories:
             sections.append(

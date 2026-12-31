@@ -1,5 +1,11 @@
 """Provider-independent, conservative history budgeting (not exact tokenization)."""
 
+# Old messages sent with an ordinary chat turn. This laptop reads about 14 tokens a second when the model
+# has lost the conversation, so 4096 took up to 3 minutes. Older statements still arrive through recall.
+CHAT_HISTORY_TOKENS = 1500
+# How many old messages leave a long conversation at once.
+HISTORY_BLOCK = 8
+
 
 def estimated_tokens(text: str) -> int:
     return (len(str(text).encode("utf-8")) + 2) // 3 + 8
