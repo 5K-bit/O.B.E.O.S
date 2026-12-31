@@ -152,3 +152,10 @@ def test_she_knows_the_main_operator_role_is_hers():
     prompt = chat_system_prompt(operator_name="Mira")
     assert "main operator of O.B.E.O.S." in prompt.split("\n\n")[0]
     assert "gave you, not themselves, the main operator role" in prompt
+
+
+def test_a_memory_names_who_was_being_spoken_to():
+    from blackfong_ecosystem.memory_learning import recollection
+
+    memory = {"quote": "you are the main operator", "timestamp": 1798000000000, "kind": "fact"}
+    assert recollection(memory, "Mira").endswith('Mira told D.A.I.S.E.: "you are the main operator"')

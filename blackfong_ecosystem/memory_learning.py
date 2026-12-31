@@ -247,7 +247,9 @@ def describe(memory: Dict[str, Any]) -> str:
 
 
 def recollection(memory: Dict[str, Any], speaker: str) -> str:
-    verb = "asked you" if memory.get("kind") == "asked" else "said to you"
+    # Naming her tells the model who "you" is inside the quote. With "said to you", it took "you are the main
+    # operator" to mean the person it was talking to.
+    verb = f"{'asked' if memory.get('kind') == 'asked' else 'told'} D.A.I.S.E."
     return f'{_day(memory)} {speaker} {verb}: "{memory["quote"]}"'
 
 
