@@ -144,3 +144,11 @@ def test_a_grant_the_model_overlooked_is_still_saved(tmp_path, monkeypatch):
     assert learner.learn_pending() == 1
     (saved,) = memory.learned.all()
     assert saved["kind"] == "decision" and saved["quote"].startswith("all knowledge")
+
+
+def test_she_knows_the_main_operator_role_is_hers():
+    from blackfong_ecosystem.daise_identity import chat_system_prompt
+
+    prompt = chat_system_prompt(operator_name="Mira")
+    assert "main operator of O.B.E.O.S." in prompt.split("\n\n")[0]
+    assert "gave you, not themselves, the main operator role" in prompt
