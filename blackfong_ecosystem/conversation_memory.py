@@ -34,6 +34,7 @@ _STATES_WORK = re.compile(
     r"|\bset(?:ting)? up\b|\bkeeps? failing\b",
     re.IGNORECASE,
 )
+_MAIN_OPERATOR = re.compile(r"\bmain operator\b", re.IGNORECASE)
 _ABOUT_THEM = re.compile(r"\b(?:my|mine|me|who am i)\b", re.IGNORECASE)
 
 
@@ -363,7 +364,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             limit=3 if about_the_past(query) else 2,
         )
         for item in reversed(recalled):  # newest first, so the cap drops the oldest
-            quote = item["quote"].lower()
+            # The spine clips a long quote, which must not hide that it is already here in full.
+            quote = " ".join(item["quote"].lower().removesuffix("...").split())
             if len(found) < 6 and not any(quote in known or known in quote for known in said):
                 found.append(item)
         return sorted(found, key=lambda item: item["timestamp"])
@@ -5503,6 +5505,12 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 f"What you remember {speaker} saying to you in past conversations:\n"
                 + "\n".join(f"- On {recollection(memory, speaker)}" for memory in learned_memories)
                 + f'\nThese are your real memories. Use them to answer, and speak to {speaker} as "you".'
+                + (
+                    # A small model turns "you are the main operator" around even with the speaker named.
+                    f"\nThe main operator is D.A.I.S.E., so say it is you. {speaker} is the owner, not the operator."
+                    if _MAIN_OPERATOR.search(" ".join([query, *(str(memory["quote"]) for memory in learned_memories)]))
+                    else ""
+                )
             )
         elif nothing_recalled:
             sections.append(

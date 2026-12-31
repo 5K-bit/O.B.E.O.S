@@ -159,3 +159,18 @@ def test_a_memory_names_who_was_being_spoken_to():
 
     memory = {"quote": "you are the main operator", "timestamp": 1798000000000, "kind": "fact"}
     assert recollection(memory, "Mira").endswith('Mira told D.A.I.S.E.: "you are the main operator"')
+
+
+def test_a_long_memory_appears_once_and_the_role_is_stated_beside_it(tmp_path):
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    said = "you are the main operator and " + "all knowledge of the system is approved for you to know " * 6
+    session_id = memory.create_session_id()
+    memory.persist_user_turn(session_id=session_id, correlation_id=memory.create_correlation_id(), text=said)
+    memory.learned.remember(said, kind="decision", keywords=["operator"], session_id=session_id)
+
+    context = memory.build_context(
+        session_id=memory.create_session_id(), query="who is the main operator?", agent_name="daise",
+        analysis_mode="standard",
+    )["prompt_context"]
+    assert context.count('"you are the main operator') == 1
+    assert "The main operator is D.A.I.S.E., so say it is you." in context
