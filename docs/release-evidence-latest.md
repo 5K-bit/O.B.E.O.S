@@ -1,20 +1,25 @@
+> **STALE: do not cite this file as current release evidence.** It was generated on 2026-07-29 in a local
+> workspace, records no commit, and shows automated tests as `skipped`. For evidence tied to an exact commit,
+> environment and test results, run `python tools/release_evidence.py --fresh`; pending manual checks are tracked in
+> `docs/release-manual-checks.json`. Running `blackfong verify evidence` overwrites this file.
+
 # O.B.E.O.S. Release Evidence Snapshot
 
-Generated: `2026-12-31T17:36:35.824189`
+Generated: `2026-10-27T19:05:08.333716`
 
 ## Status
 
-- release evidence status: `blocked`
+- release evidence status: `in_progress`
 - profile: `amd64-pc`
-- workspace root: `C:\Users\New User\Documents\Projects 2026\O.B.E.O.S (official blackfong ecosystem operating system)\.claude\worktrees\daise-clearer-memory`
+- workspace root: `C:\Users\New User\Documents\Projects 2026\O.B.E.O.S (official blackfong ecosystem operating system)`
 
 ## Installer Truth
 
-- installer state: `kubuntu_aligned_boot_untested`
+- installer state: `migration_input_only`
 - shipping ready: `False`
 - recommended v1 path: `kubuntu_materialize_remaster`
-- installer validation ok: `False`
-- doctrine gap: None in code (Kubuntu 24.04 LTS + KDE Plasma, SDDM). Remaining gap is verification: no full-disk boot test yet.
+- installer validation ok: `True`
+- doctrine gap: Desktop implementation still follows an XFCE/Xubuntu-style migration baseline.
 
 ## Platform Doctrine
 
@@ -26,9 +31,9 @@ Generated: `2026-12-31T17:36:35.824189`
 
 ## Shotset
 
-- native workspace shotset available: `False`
-- captured images: `0`
-- shotset manifest: `C:\Users\New User\Documents\Projects 2026\O.B.E.O.S (official blackfong ecosystem operating system)\.claude\worktrees\daise-clearer-memory\docs\release-shots\shotset-manifest.json`
+- native workspace shotset available: `True`
+- captured images: `3`
+- shotset manifest: `C:\Users\New User\Documents\Projects 2026\O.B.E.O.S (official blackfong ecosystem operating system)\docs\release-shots\shotset-manifest.json`
 
 ## Verification
 
@@ -38,11 +43,9 @@ Generated: `2026-12-31T17:36:35.824189`
 
 ## Blockers
 
-- Installer plan validation is failing.
-- Boot-test an installed Kubuntu 24.04 LTS + KDE Plasma disk from the external installer (UEFI, SDDM login to a Plasma session) in a VM or on hardware before promoting it as a shipping installer.
+- Align the external installer implementation with Kubuntu 24.04 LTS + KDE Plasma before promoting it as a shipping installer.
 
 ## Recommended Next Actions
 
-- Repair the installer manifest layout before another packaging pass.
 - Keep using the Kubuntu materialize/remaster path as shipping truth until the external installer is Plasma-aligned.
-- Run `blackfong verify shotset` and then capture the remaining manual HUD, TUI, and guest branding shots.
+- Capture the remaining manual Thoughtglass HUD, TUI boot-home, and guest branding shots to complete the release shot list.
