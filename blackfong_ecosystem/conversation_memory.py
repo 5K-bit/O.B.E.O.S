@@ -5845,7 +5845,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         )
         scored_events = []
         for event in self.list_recent_events(limit=max(limit * 6, 24)):
-            if event["event_type"] in CHAT_EVENT_TYPES:
+            if event["event_type"] in CHAT_EVENT_TYPES or event["event_type"] == "reply_feedback":
                 continue
             event_score = self._score_recent_event(
                 event,

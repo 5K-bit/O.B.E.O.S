@@ -234,7 +234,8 @@ def process_request_v1(
     policy_decision = {"decision_state": "approve", "reason": "v1_cutover"}
     intent = detect_intent(user_input)
 
-    if intent.file_ops and hasattr(daise, "process_request_legacy"):
+    has_picture = bool(context.get("picture_paths"))
+    if intent.file_ops and not has_picture and hasattr(daise, "process_request_legacy"):
         return _legacy_file_result(
             daise,
             user_input=user_input,
@@ -268,6 +269,8 @@ def process_request_v1(
     explicit_identity_query = bool(prompt_tokens.intersection({"identity", "name", "daise", "assistant", "stand", "call", "called"}))
     # Deterministic runtime facts (clock, status, work ledger) are evidence for the
     # model, never the reply. ``allow_deterministic_evidence=False`` skips them.
+    if has_picture:
+        context["allow_deterministic_evidence"] = False  # the picture is the subject, not the hub's own status
     grounded_evidence_allowed = context.get("allow_deterministic_evidence", True) is not False
     truth_probe = getattr(daise, "_grounded_truth_response", None)
     probed_truth: dict[str, Any] | None = None
@@ -336,6 +339,8 @@ def process_request_v1(
             agent_override=context.get("agent_override"),
             modality=modality,
         )
+    if has_picture and "jarvis" in agents:
+        selected_internal = "jarvis"  # the only agent that passes pictures to the model
     routing_confidence = round(float(route_scores.get(selected_internal, 1.0)), 3)
     visible_agent = "daise" if selected_internal == "jarvis" else selected_internal
     task_type_hint = {

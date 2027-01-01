@@ -37,6 +37,7 @@ except ImportError:
     def emit(*args, **kwargs):
         return None
 
+from blackfong_ecosystem.chat_pictures import DEFAULT_QUESTION, PICTURE_NOTE, save_chat_picture
 from blackfong_ecosystem.cognition import (
     DEFAULT_COGNITION_FOCUS,
     CognitionEventRouter,
@@ -69,6 +70,7 @@ from blackfong_ecosystem.observability import LogLevel, log_action
 from blackfong_ecosystem.orchestrator_loader import OrchestratorUnavailable, load_unified_orchestrator
 from blackfong_ecosystem.operator_actions import OperatorActionService
 from blackfong_ecosystem.operator_summary import OperatorSummaryService
+from blackfong_ecosystem.reply_feedback import ratings_for_session, save_reply_rating
 from blackfong_ecosystem.service_registry import get_ui_services
 from blackfong_ecosystem.storage import EventStore
 from blackfong_ecosystem.events import Event, validate_event_type
@@ -1558,7 +1560,25 @@ class WebDashboard:
             messages = self.memory_service.get_session_messages(session_id, limit=200)
             if not messages and self._session_missing(session_id):
                 return jsonify({"error": "Session not found"}), 404
+            ratings = ratings_for_session(self.memory_service.event_store, session_id)
+            for message in messages:
+                if message["event_id"] in ratings:
+                    message["feedback"] = ratings[message["event_id"]]
             return jsonify({"session_id": session_id, "messages": messages, "count": len(messages)})
+
+        @self.app.route("/api/feedback", methods=["POST"])
+        def rate_reply():
+            payload = request.get_json(silent=True) or {}
+            try:
+                saved = save_reply_rating(
+                    self.memory_service.event_store,
+                    reply_id=payload.get("event_id"),
+                    rating=payload.get("rating"),
+                    better=payload.get("better"),
+                )
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            return jsonify({"status": "saved", "feedback": saved})
 
         @self.app.route("/api/request/<request_id>/trace")
         def get_request_trace(request_id: str):
@@ -2029,6 +2049,13 @@ class WebDashboard:
         def chat():
             payload = request.get_json(silent=True) or {}
             message = str(payload.get("message", "")).strip()
+            picture_paths: List[str] = []
+            if payload.get("image_base64"):
+                try:
+                    picture_paths = [str(save_chat_picture(payload["image_base64"], paths.artifacts_root / "chat_pictures"))]
+                except ValueError as exc:
+                    return jsonify({"error": str(exc)}), 400
+                message = f"{message or DEFAULT_QUESTION}\n\n{PICTURE_NOTE}"
             if not message:
                 return jsonify({"error": "Message is required"}), 400
             session_id, transport, _surface = self._resolve_chat_session(payload)
@@ -2060,6 +2087,7 @@ class WebDashboard:
                         "analysis_mode": analysis_mode,
                         "transport": transport,
                         "input_origin": input_origin,
+                        "picture_paths": picture_paths,
                     },
                     daemon=True,
                 )
@@ -2092,6 +2120,7 @@ class WebDashboard:
                 analysis_mode=analysis_mode,
                 transport=transport,
                 input_origin=input_origin,
+                picture_paths=picture_paths,
             )
             status_code = 500 if response_payload.get("result", {}).get("error") else 200
             return jsonify(response_payload), status_code
@@ -2419,6 +2448,7 @@ class WebDashboard:
         analysis_mode: str,
         transport: str,
         input_origin: str,
+        picture_paths: Optional[List[str]] = None,
     ) -> None:
         try:
             if self.orchestrator is None:
@@ -2439,6 +2469,7 @@ class WebDashboard:
                 analysis_mode=analysis_mode,
                 transport=transport,
                 input_origin=input_origin,
+                picture_paths=picture_paths,
                 include_memory=False,  # she has answered; repeating the recall would only delay the next message
             )
             if HAS_SOCKETIO and self.socketio:
@@ -2514,6 +2545,7 @@ class WebDashboard:
         analysis_mode: str,
         transport: str,
         input_origin: str,
+        picture_paths: Optional[List[str]] = None,
         include_memory: bool = True,
     ) -> Dict[str, Any]:
         if not self._ensure_orchestrator():
@@ -2555,6 +2587,7 @@ class WebDashboard:
                 "analysis_mode": analysis_mode,
                 "transport": transport,
                 "input_origin": input_origin,
+                "picture_paths": list(picture_paths or []),
                 "progress_callback": progress_callback,
                 "agent_report_callback": report_callback,
                 "agent_selection_callback": selection_callback,

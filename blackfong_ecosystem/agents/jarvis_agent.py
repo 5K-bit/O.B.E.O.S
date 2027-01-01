@@ -21,6 +21,7 @@ from blackfong_ecosystem.chat_backends import (
     MODEL_FAILURE_PHRASES,
     build_agent_chat_backend,
 )
+from blackfong_ecosystem.chat_pictures import pictures_for_model
 from blackfong_ecosystem.config import chat_settings
 from blackfong_ecosystem.daise_identity import (
     chat_system_prompt,
@@ -674,6 +675,9 @@ class JARVISAgent(Agent):
         if _answered_by_the_map(context.get("memory_context") or {}):
             # Recorded facts, not a conversation: at Ollama's default the small model sometimes ignores them.
             options["temperature"] = 0.2
+        if context.get("picture_paths"):
+            # The backup models cannot see, and would describe a picture they were never shown.
+            options["disable_chain_fallbacks"] = True
         budget = _reply_char_budget(context)
         if budget:
             # Opt-in device display budget (e.g. Brilliant Frame lens, ~220 chars). Generating 2048
@@ -879,6 +883,8 @@ class JARVISAgent(Agent):
 
         if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_input:
             messages.append({"role": "user", "content": user_input})
+        if context.get("picture_paths"):
+            messages[-1]["images"] = pictures_for_model(context["picture_paths"])
 
         prompt_chars = sum(len(message.get("content", "")) for message in messages)
         memory_prompt_metrics = dict(memory_context.get("prompt_metrics") or {})
