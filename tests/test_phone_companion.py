@@ -32,12 +32,13 @@ def finished(client, request_id):
 
 
 def test_a_reply_can_be_stopped(tmp_path):
-    writing = threading.Event()
+    writing, let_go = threading.Event(), threading.Event()
 
     class Endless(EchoLegionOrchestrator):
         def process_input(self, user_input, modality, context=None):
             context["stream_callback"]("Off track")
             writing.set()
+            assert let_go.wait(10)  # a model that is still reading can't be interrupted
             for _ in range(1000):
                 raise_if_cancelled()
                 time.sleep(0.01)
@@ -54,8 +55,12 @@ def test_a_reply_can_be_stopped(tmp_path):
     assert client.post("/api/chat", json=asked).get_json()["request_id"] == "r1"  # the same question, not a second one
     assert len(dashboard.request_threads) == 1
     assert client.post("/api/request/r1/stop").status_code == 200
-    state = finished(client, "r1")
+    state = client.get("/api/request/r1/progress").get_json()
     assert (state["status"], state["partial_response"]) == ("stopped", "")
+    worker = dashboard.request_threads["r1"]
+    let_go.set()
+    worker.join(10)
+    assert client.get("/api/request/r1/progress").get_json()["status"] == "stopped"
     assert client.post("/api/request/r1/stop").status_code == 409
     assert not dashboard.request_cancellations
 

@@ -1623,6 +1623,9 @@ class WebDashboard:
             status = str(state.get("status") or "pending")
             if request_id in self.request_threads:
                 status = "pending"  # the reply's details are still being recorded
+            token = self.request_cancellations.get(request_id)
+            if token is not None and token.cancelled:
+                status = "stopped"  # the model may need a moment to let go, but nothing more will be saved
             return jsonify({
                 "request_id": request_id,
                 "status": status,
