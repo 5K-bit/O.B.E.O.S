@@ -80,6 +80,15 @@ def about_the_past(query: str) -> bool:
     return bool(_PAST.search(text)) and not _FUTURE.search(text)
 
 
+_WHEN = re.compile(r"\b(?:when|dates?|what (?:day|month|year|time)|how (?:long|recently)|since)\b", re.IGNORECASE)
+
+
+def asks_when(query: str) -> bool:
+    """Whether the day something was said matters. Given one every time, a small model recites it every time."""
+    text = str(query or "")
+    return about_the_past(text) or bool(_WHEN.search(text)) or date_range(text, datetime.now()) is not None
+
+
 def _tokens(text: str) -> List[str]:
     """Words, with dotted initials joined (O.B.E.O.S. is one word) and sentences run together kept apart."""
     text = re.sub(r"([a-z])\1{2,}", r"\1\1", str(text or "").lower())
@@ -298,7 +307,8 @@ class SpineRecall:
         if latest:
             return self._as_memories(self._last_conversation(pool, exclude_ids))
         asked = " ".join(_tokens(text))
-        pool = [passage for passage in pool if " ".join(_tokens(passage.text)) != asked]
+        # Asking it before, whole or in part, does not answer it now.
+        pool = [passage for passage in pool if f" {' '.join(_tokens(passage.text))} " not in f" {asked} "]
         if period:
             start, end = (int(moment.timestamp() * 1000) for moment in period)
             in_period = [passage for passage in pool if start <= passage.timestamp < end]

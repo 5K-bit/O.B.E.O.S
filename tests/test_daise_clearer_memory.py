@@ -211,3 +211,41 @@ def test_background_is_fenced_off_from_what_they_said():
     assert [message["role"] for message in folded] == ["system", "user"]
     background, _, said = folded[-1]["content"].partition("</background>")
     assert "8088" in background and "8088" not in said and said.endswith("I had a long day")
+
+
+@pytest.mark.parametrize("query, dated", [
+    ("I've again made more changes to the fence", False),
+    ("What should I do about the fence?", False),
+    ("When did I say the fence was falling over?", True),
+    ("Do you remember what I said about the fence?", True),
+])
+def test_a_memory_carries_its_date_only_when_the_date_matters(tmp_path, query, dated):
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    memory.learned.remember("My back fence is falling over", kind="fact", keywords=["fence"], said_at=1795000000000)
+    context = memory.build_context(
+        session_id=memory.create_session_id(), query=query, agent_name="daise", analysis_mode="standard"
+    )["prompt_context"]
+    assert "My back fence is falling over" in context
+    assert ("- On Nov" in context) is dated
+
+
+@pytest.mark.parametrize("query, explained", [
+    ("Do you learn? Are you actually seeing these improvements or just remembering from our chats?", True),
+    ("Can you see the updates I made?", True),
+    ("How do I learn guitar?", False),
+    ("What changes should we make to the fence?", False),
+])
+def test_how_she_learns_is_stated_beside_the_question(tmp_path, query, explained):
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    earlier = memory.create_session_id()
+    memory.persist_user_turn(
+        session_id=earlier, correlation_id=memory.create_correlation_id(),
+        text="Are you actually seeing these improvements or just remembering from our chats?",
+    )
+    context = memory.build_context(
+        session_id=memory.create_session_id(), query=query, agent_name="daise", analysis_mode="standard"
+    )["prompt_context"]
+    assert ("You cannot see improvements made to you" in context) is explained
+    if explained:
+        assert "found nothing" not in context
+        assert query.startswith("Can") or "just remembering from our chats" not in context

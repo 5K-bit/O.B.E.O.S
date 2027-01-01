@@ -26,13 +26,24 @@ from .memory_persistence import MemoryPersistence, WORKFLOW_EVENT_TYPES
 from .memory_learning import LearnedMemory, MemoryLearner, recollection
 from .memory_retrieval import SemanticRetrieval, subject_words, wants_a_lookup
 from .history_budget import CHAT_HISTORY_TOKENS, HISTORY_BLOCK, recent_history
-from .spine_recall import SpineRecall, about_the_past, date_range, is_tool_session, names_a_subject
+from .spine_recall import SpineRecall, about_the_past, asks_when, date_range, is_tool_session, names_a_subject
 
 # A work label needs a message that states work; most phrases do not.
 _STATES_WORK = re.compile(
     r"\bworking (?:\w+ ){0,2}on\b|\btrying to\b|\b(?:improv|build|fix|implement|configur|enabl|updat|upgrad|rebuil|test)(?:e|es|ing|ed|t)?\b"
     r"|\bset(?:ting)? up\b|\bkeeps? failing\b",
     re.IGNORECASE,
+)
+_HOW_SHE_LEARNS = re.compile(
+    r"\b(?:do|can|could|are|will|did|how)\b[^.?!]*\byou\b[^.?!]*\b(?:learn(?:ing)?|(?:see|seeing|notice|noticing|feel|aware of)\b"
+    r"[^.?!]*\b(?:improvements?|updates?|upgrades?|changes))\b",
+    re.IGNORECASE,
+)
+HOW_LEARNING_WORKS = (
+    "How you, D.A.I.S.E., learn:\n"
+    "- You learn: what they tell you is saved, and you look it up in later chats. Your model does not change from talking.\n"
+    "- To help you learn, they can say one clear thing at a time, such as \"remember that\" or \"I decided\", and correct you.\n"
+    "- You cannot see improvements made to you. You only know about one from what they say in chat."
 )
 _MAIN_OPERATOR = re.compile(r"\bmain operator\b", re.IGNORECASE)
 _ABOUT_THEM = re.compile(r"\b(?:my|mine|me|who am i)\b", re.IGNORECASE)
@@ -5497,13 +5508,14 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
     ) -> str:
         standard_like = prompt_mode == "standard" and retrieval_profile in {"standard", "architecture"}
         sections: List[str] = [f"Retrieval profile: {agent_name} ({prompt_mode}, {retrieval_profile})"]
+        about_learning = standard_like and bool(_HOW_SHE_LEARNS.search(query))
         if learned_memories:
             speaker = str((operator_profile or {}).get("preferred_name") or "").strip() or "the operator"
             # Compared on the live 3B model: without the speaker on each line and the closing sentence it
             # answers "I have no memories" with the quote in front of it.
             sections.append(
                 f"What you remember {speaker} saying to you in past conversations:\n"
-                + "\n".join(f"- On {recollection(memory, speaker)}" for memory in learned_memories)
+                + "\n".join(f"- {recollection(memory, speaker, dated=asks_when(query))}" for memory in learned_memories)
                 + f'\nThese are your real memories. Use them to answer, and speak to {speaker} as "you".'
                 + (
                     # A small model turns "you are the main operator" around even with the speaker named.
@@ -5512,11 +5524,14 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                     else ""
                 )
             )
-        elif nothing_recalled:
+        elif nothing_recalled and not about_learning:
             sections.append(
                 "What you remember about this:\n(You searched every past conversation and found nothing about this. "
                 "Unless it was said in this conversation, tell them so and do not guess.)"
             )
+        if about_learning:
+            # At the top of a long prompt these facts lost to her last reply, and she claimed to watch her updates.
+            knowledge_context = "\n\n".join(part for part in (HOW_LEARNING_WORKS, knowledge_context) if part)
         if knowledge_context:
             context_text = knowledge_context
             if standard_like and len(context_text) > 900:
