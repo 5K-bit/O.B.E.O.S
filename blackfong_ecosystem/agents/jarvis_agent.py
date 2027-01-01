@@ -58,7 +58,7 @@ _REPEATED_NAME_LINE = re.compile(
 
 # What each kind of background is, said plainly. Inner names such as "[active_work_item]" ended up in replies.
 _BACKGROUND_LABELS = (
-    ("Bounded retrieval context:", "System facts, from O.B.E.O.S. records:"),
+    ("Bounded retrieval context:", "What you know about O.B.E.O.S.:"),
     ("Operator profile:", "About the person you are talking to:"),
     ("Relevant global memory:", "Memories from earlier conversations:"),
     ("Session summaries:", "Memories of this conversation so far:"),

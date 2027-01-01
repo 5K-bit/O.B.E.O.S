@@ -37,7 +37,7 @@ def test_background_parts_are_labelled_without_inner_names():
         "Bounded retrieval context:\nFrom README\n\nRelevant global memory:\n- [active_work_item] HUD improvements"
     )
     assert text == (
-        "System facts, from O.B.E.O.S. records:\nFrom README\n\n"
+        "What you know about O.B.E.O.S.:\nFrom README\n\n"
         "Memories from earlier conversations:\n- HUD improvements"
     )
 
@@ -51,7 +51,7 @@ def test_the_model_sees_facts_and_memories_apart():
         }},
     )
     background = messages[1]["content"]
-    assert "System facts, from O.B.E.O.S. records:\nIt polls the hub." in background
+    assert "What you know about O.B.E.O.S.:\nIt polls the hub." in background
     assert "What you remember Louis saying to you" in background
 
 
@@ -174,3 +174,37 @@ def test_a_long_memory_appears_once_and_the_role_is_stated_beside_it(tmp_path):
     )["prompt_context"]
     assert context.count('"you are the main operator') == 1
     assert "The main operator is D.A.I.S.E., so say it is you." in context
+
+
+def test_an_early_detail_comes_back_once_it_no_longer_fits_in_the_chat(tmp_path):
+    memory = ConversationMemoryService(event_store=EventStore(tmp_path / "events.db"), vector_store=NullVectorStore())
+    session_id = memory.create_session_id()
+
+    def say(text, session=session_id):
+        return memory.persist_user_turn(session_id=session, correlation_id=memory.create_correlation_id(), text=text)
+
+    say("My greenhouse controller is named Juniper and it has to stay below 78 degrees")
+    for topic in ("the fans", "a workbench", "the truck", "my coffee", "a hiking trip", "the fridge"):
+        say(f"Let's talk about {topic} for a while because I keep changing my mind")
+    now = say("what temperature does juniper need to stay under?")
+
+    def quotes(query, event):
+        return [item["quote"] for item in memory.spine.recall(query, exclude_ids={event.id})]
+
+    assert any("78 degrees" in quote for quote in quotes("what temperature does juniper need to stay under?", now))
+    # From another conversation the name alone is enough, but only when it is written as one.
+    other = say("So what temperature does Juniper need?", memory.create_session_id())
+    assert any("78 degrees" in quote for quote in quotes("So what temperature does Juniper need?", other))
+    assert not quotes("what should we cook for dinner this weekend?", other)
+
+
+def test_background_is_fenced_off_from_what_they_said():
+    from blackfong_ecosystem.chat_backends import fold_turn_notes
+
+    folded = fold_turn_notes(
+        [{"role": "system", "content": "You are D.A.I.S.E."}, {"role": "system", "content": "The hub uses port 8088."},
+         {"role": "user", "content": "I had a long day"}]
+    )
+    assert [message["role"] for message in folded] == ["system", "user"]
+    background, _, said = folded[-1]["content"].partition("</background>")
+    assert "8088" in background and "8088" not in said and said.endswith("I had a long day")

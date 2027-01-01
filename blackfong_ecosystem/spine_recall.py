@@ -47,6 +47,8 @@ _DEFINING = re.compile(
     _OPERATOR_FACT.pattern + r"|\b(?:you are (?:the|my|d\.a\.i\.s\.e|daise)\b|your name is |this is your |stands? for |congratulate |we decided )",
     re.IGNORECASE,
 )
+# A capitalized word inside a sentence: the name of a person, place or project.
+_NAMED = re.compile(r"(?<=[a-z,] )[A-Z][a-z]{2,}\b")
 # How a question about the past is phrased, as opposed to what it is about.
 _ASKING_WORDS = frozenset(
     """remember recall remind said say saying told tell ask asked mention mentioned talk talked discuss discussed
@@ -304,7 +306,11 @@ class SpineRecall:
             in_period = pool
         chosen: List[Passage] = []
         if wanted or acronyms:
-            chosen = self._matching(text, wanted, acronyms, in_period, pool, looking_back=looking_back, dated=bool(period), limit=limit)
+            with self._lock:
+                current = {passage.session_id for passage in self._passages if passage.event_id in exclude_ids}
+            chosen = self._matching(
+                text, wanted, acronyms, in_period, pool, looking_back=looking_back, dated=bool(period), limit=limit, current=current
+            )
         if not chosen and (overview or period):
             chosen = self._highlights(in_period, about_operator=about_operator, limit=limit + 1)
         spare = _WORD_BUDGET
@@ -346,13 +352,14 @@ class SpineRecall:
     @staticmethod
     def _matching(
         query: str, wanted: Set[str], acronyms: Set[str], candidates: Sequence[Passage], pool: Sequence[Passage],
-        *, looking_back: bool, dated: bool, limit: int,
+        *, looking_back: bool, dated: bool, limit: int, current: Collection[str] = (),
     ) -> List[Passage]:
         spread = Counter(word for passage in pool for word in passage.words)
         weight = {word: math.log(1 + len(pool) / (1 + spread[word])) for word in wanted}
         total = sum(weight.values()) or 1.0
         possessions = {_stem(word) for pair in re.findall(r"\bmy (?:(\w+) )?(\w+)", query.lower()) for word in pair if word}
         possessions &= wanted
+        names = {_stem(word.lower()) for word in _NAMED.findall(query)} & wanted
         earliest_first = bool(re.search(r"\bfirst\b", query, re.IGNORECASE))
         asks_who = bool(re.search(r"\bwho\b", query, re.IGNORECASE))
         asks = bool(_ASKS.search(query))
@@ -372,7 +379,11 @@ class SpineRecall:
             owned = {_stem(word) for pair in re.findall(r"\bmy (?:(\w+) )?(\w+)", passage.text.lower()) for word in pair if word}
             # "my dog" is answered by whatever they said about their dog, however the question is worded.
             theirs = bool(possessions & owned & matched)
-            if not spelled_out and coverage < (0.3 if looking_back or theirs else 0.6):
+            # "What temperature does Juniper need?" shares little but the name with "Juniper has to stay below 78".
+            # The same goes for something said earlier in this conversation that no longer fits in the prompt.
+            related = bool(names & matched & {_stem(word.lower()) for word in _NAMED.findall(passage.text)})
+            related = related or (passage.session_id in current and len(matched) >= 2)
+            if not spelled_out and coverage < (0.3 if looking_back or theirs or related else 0.6):
                 continue
             score = coverage + 1.5 * spelled_out
             if possessions and not possessions & owned:

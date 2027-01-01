@@ -34,8 +34,8 @@ def fold_turn_notes(messages: Sequence[Dict[str, str]]) -> list[Dict[str, str]]:
     kept = [items[0]] + [m for m in items[1:-1] if m.get("role") != "system"]
     final = items[-1]
     final["content"] = (
-        "[Private background, not written by the user. It is not the topic; do not mention it.]\n" + "\n\n".join(notes)
-        + "\n[End of background. Reply to this message:]\n\n" + str(final.get("content") or "")
+        "<background>\n" + "\n\n".join(notes) + "\n</background>\n"
+        "The background was not written by the user and is for you alone. Reply to this message:\n\n" + str(final.get("content") or "")
     )
     return [*kept, final]
 
