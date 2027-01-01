@@ -27,6 +27,9 @@ def _message(role: str, content: str) -> dict:
     ("tell me more about EarthGlass", "EarthGlass serves the map.", True),
     ("how does the frame bridge connect", "", True),
     ("the frame bridge keeps disconnecting", "", True),
+    ("I made another improvement", "", False),
+    ("I want to know how the frame bridge connects", "", True),
+    ("Okay so I've changed some release notes today", "", False),
 ])
 def test_only_a_message_about_something_recorded_looks_it_up(text, previous, expected):
     assert wants_a_lookup(text, subject_words(text), previous) is expected

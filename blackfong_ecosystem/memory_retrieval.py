@@ -40,15 +40,21 @@ _ASKS = re.compile(
     re.IGNORECASE,
 )
 
+_ABOUT_THEMSELVES = re.compile(r"^\W*(?:\w+\W+){0,2}(?:i|im|ive|i['\u2019](?:m|ve|ll|d)|we|weve|we['\u2019](?:re|ve|ll))\b", re.IGNORECASE)
+_WANTS_TO_KNOW = re.compile(r"\b(?:to (?:know|hear|learn|understand|find out)|wonder(?:ing)?|curious)\b", re.IGNORECASE)
+
 
 def wants_a_lookup(query: str, subjects: set[str], previous_reply: str = "") -> bool:
     """Whether an ordinary message is about something the records could answer.
 
     Two shared words turned "This is a test message" into a report on prompt assembly, and "explain the
-    layers", about her own last reply, into one on map layers.
+    layers", about her own last reply, into one on map layers. What they say about themselves asks for
+    nothing either: "I made another improvement" was answered from the deployment record. Naming a part of the
+    system still brings its facts, from the component map.
     """
     if not _ASKS.search(str(query or "")):
-        return len(subjects) >= 3
+        remark = _ABOUT_THEMSELVES.search(str(query or "")) and not _WANTS_TO_KNOW.search(str(query or ""))
+        return len(subjects) >= 3 and not remark
     if len(subjects) != 1:
         return True
     used = word_pattern(next(iter(subjects))).findall(str(previous_reply or ""))
