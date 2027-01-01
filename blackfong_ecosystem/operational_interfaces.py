@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import os
@@ -37,7 +38,14 @@ except ImportError:
     def emit(*args, **kwargs):
         return None
 
-from blackfong_ecosystem.chat_pictures import DEFAULT_QUESTION, PICTURE_NOTE, save_chat_picture
+from blackfong_ecosystem.cancellation import CancellationToken, RequestCancelled, cancellation_scope, raise_if_cancelled
+from blackfong_ecosystem.chat_pictures import (
+    DEFAULT_QUESTION,
+    MAX_PICTURE_BYTES,
+    PICTURE_NOTE,
+    save_chat_picture,
+    save_picture_bytes,
+)
 from blackfong_ecosystem.cognition import (
     DEFAULT_COGNITION_FOCUS,
     CognitionEventRouter,
@@ -70,6 +78,7 @@ from blackfong_ecosystem.observability import LogLevel, log_action
 from blackfong_ecosystem.orchestrator_loader import OrchestratorUnavailable, load_unified_orchestrator
 from blackfong_ecosystem.operator_actions import OperatorActionService
 from blackfong_ecosystem.operator_summary import OperatorSummaryService
+from blackfong_ecosystem.phone_companion import capabilities, quick_actions, review_cards, skip_if_known
 from blackfong_ecosystem.reply_feedback import ratings_for_session, save_reply_rating
 from blackfong_ecosystem.service_registry import get_ui_services
 from blackfong_ecosystem.storage import EventStore
@@ -283,6 +292,7 @@ class WebDashboard:
         self.alerts: List[Dict[str, Any]] = []
         self.request_states: Dict[str, Dict[str, Any]] = {}
         self.request_threads: Dict[str, threading.Thread] = {}
+        self.request_cancellations: Dict[str, CancellationToken] = {}
         self.live_stream_subscribers: List[Any] = []
         self.live_stream_lock = threading.Lock()
         self.connected_dashboard_clients = 0
@@ -661,6 +671,22 @@ class WebDashboard:
             or self.legion_auth.validate_agent_token(self._agent_token_from_headers())
         )
 
+    @staticmethod
+    def _compress_json(response: Any) -> Any:
+        """Chats and folder listings shrink a lot, which matters on a phone's mobile data."""
+        if (
+            response.mimetype == "application/json"
+            and not response.is_streamed
+            and "Content-Encoding" not in response.headers
+            and "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        ):
+            body = response.get_data()
+            response.vary.add("Accept-Encoding")
+            if len(body) > 1024:
+                response.set_data(gzip.compress(body, compresslevel=5))
+                response.headers["Content-Encoding"] = "gzip"
+        return response
+
     def _guard_request(self) -> Optional[Any]:
         """Refuse callers that are neither on this PC nor paired. Runs before every route."""
         if request.endpoint in PUBLIC_ENDPOINTS:
@@ -837,6 +863,7 @@ class WebDashboard:
 
     def _setup_routes(self) -> None:
         self.app.before_request(self._guard_request)
+        self.app.after_request(self._compress_json)
 
         @self.app.route("/hud-static/<path:filename>")
         def hud_static(filename: str):
@@ -1604,6 +1631,53 @@ class WebDashboard:
                 "partial_response": str(state.get("partial_response") or "") if status == "pending" else "",
             })
 
+        @self.app.route("/api/request/<request_id>/stop", methods=["POST"])
+        def stop_request(request_id: str):
+            token = self.request_cancellations.get(request_id)
+            if token is None:
+                return jsonify({"error": "That reply has already finished."}), 409
+            token.cancel()
+            return jsonify({"request_id": request_id, "status": "stopping"})
+
+        @self.app.route("/api/legion/capabilities")
+        def legion_capabilities():
+            return jsonify(capabilities(
+                actions=quick_actions(paths.data_root / "quick_actions.json"),
+                cards=review_cards(self.file_workflow, self.file_scope_service),
+            ))
+
+        @self.app.route("/api/legion/cards/<card_id>", methods=["POST"])
+        def decide_card(card_id: str):
+            """The phone's yes or no to a file change it was shown."""
+            decision = (request.get_json(silent=True) or {}).get("decision")
+            if decision not in {"apply", "reject"}:
+                return jsonify({"success": False, "error": "decision must be apply or reject"}), 400
+            card = next((c for c in review_cards(self.file_workflow, self.file_scope_service) if c["id"] == card_id), None)
+            if card is None:
+                return jsonify({"success": False, "error": "That change is no longer waiting."}), 409
+            if decision == "apply" and not card["can_apply"]:
+                return jsonify({"success": False, "error": card["note"]}), 409
+
+            def decide() -> Dict[str, Any]:
+                result = self.file_workflow.approve(
+                    card_id, consent={"approved": decision == "apply", "level": 2, "source": "phone"})
+                if decision == "reject":
+                    return {"success": True, "state": "rejected"}
+                return self.file_workflow.apply(card_id) if result.get("success") else result
+
+            result = self._run_operator_action(
+                action="file_apply" if decision == "apply" else "file_reject",
+                handler=decide,
+                target=card_id,
+                priority="high",
+                proposed_by="operator",
+                human_reason=f"File change decided on the phone: {decision}.",
+            )
+            if not result.get("success"):
+                return jsonify({"success": False, "error": "The file changed since this was suggested, or couldn't be "
+                                "saved. Ask for the change again."}), 409
+            return jsonify(result)
+
         @self.app.route("/api/session/<session_id>/replay", methods=["POST"])
         def replay_session(session_id: str):
             details = self.memory_service.get_session_details(session_id)
@@ -1789,6 +1863,7 @@ class WebDashboard:
                 proposed_by="daise",
                 human_reason="Machine file scope map requested.",
             )
+            result = skip_if_known(result, "entry", payload.get("known_version"))
             return jsonify(result), 200 if result.get("success") else 403
 
         @self.app.route("/api/files/scan", methods=["POST"])
@@ -1826,6 +1901,7 @@ class WebDashboard:
                 proposed_by="operator",
                 human_reason="File read-map content requested.",
             )
+            result = skip_if_known(result, "content", payload.get("known_version"))
             return jsonify(result), 200 if result.get("success") else 403
 
         @self.app.route("/api/files/propose", methods=["POST"])
@@ -2064,12 +2140,28 @@ class WebDashboard:
 
         @self.app.route("/api/chat", methods=["POST"])
         def chat():
-            payload = request.get_json(silent=True) or {}
+            upload = None
+            if request.mimetype == "multipart/form-data":
+                if (request.content_length or MAX_PICTURE_BYTES * 2) > MAX_PICTURE_BYTES + 200_000:
+                    return jsonify({"error": "That picture is too large. Try a smaller one."}), 413
+                payload = request.form.to_dict()
+                upload = request.files.get("image")
+            else:
+                payload = request.get_json(silent=True) or {}
+            earlier = self.request_states.get(str(payload.get("request_id") or ""))
+            if earlier is not None and earlier.get("session_id") == payload.get("session_id") \
+                    and payload.get("resend") in (True, "true"):
+                # A phone that lost its connection while sending asks again with the same id.
+                return jsonify({"status": "accepted", "request_id": payload["request_id"],
+                                "session_id": payload["session_id"]}), 202
             message = str(payload.get("message", "")).strip()
             picture_paths: List[str] = []
-            if payload.get("image_base64"):
+            if upload is not None or payload.get("image_base64"):
+                folder = paths.artifacts_root / "chat_pictures"
                 try:
-                    picture_paths = [str(save_chat_picture(payload["image_base64"], paths.artifacts_root / "chat_pictures"))]
+                    saved = (save_picture_bytes(upload.read(), folder) if upload is not None
+                             else save_chat_picture(payload["image_base64"], folder))
+                    picture_paths = [str(saved)]
                 except ValueError as exc:
                     return jsonify({"error": str(exc)}), 400
                 message = f"{message or DEFAULT_QUESTION}\n\n{PICTURE_NOTE}"
@@ -2108,6 +2200,7 @@ class WebDashboard:
                     },
                     daemon=True,
                 )
+                self.request_cancellations[request_id] = CancellationToken()
                 self.request_threads[request_id] = worker
                 worker.start()
                 return (
@@ -2478,20 +2571,23 @@ class WebDashboard:
                         "message": "Warming local orchestrator and specialist agents.",
                     }
                 )
-            response_payload = self._execute_chat_request(
-                message=message,
-                session_id=session_id,
-                request_id=request_id,
-                agent_override=agent_override,
-                analysis_mode=analysis_mode,
-                transport=transport,
-                input_origin=input_origin,
-                picture_paths=picture_paths,
-                include_memory=False,  # she has answered; repeating the recall would only delay the next message
-            )
+            with cancellation_scope(self.request_cancellations.setdefault(request_id, CancellationToken())):
+                response_payload = self._execute_chat_request(
+                    message=message,
+                    session_id=session_id,
+                    request_id=request_id,
+                    agent_override=agent_override,
+                    analysis_mode=analysis_mode,
+                    transport=transport,
+                    input_origin=input_origin,
+                    picture_paths=picture_paths,
+                    include_memory=False,  # she has answered; repeating the recall would only delay the next message
+                )
             if HAS_SOCKETIO and self.socketio:
                 self.socketio.emit("chat_complete", response_payload)
             self._publish_live_event("chat_complete", response_payload)
+        except RequestCancelled:
+            self._record_stopped_request(request_id, session_id)
         except Exception as exc:  # pragma: no cover - defensive background path
             logger.exception("Background chat request failed")
             state = self.request_states.setdefault(request_id, {"request_id": request_id, "session_id": session_id})
@@ -2551,6 +2647,23 @@ class WebDashboard:
             )
         finally:
             self.request_threads.pop(request_id, None)
+            self.request_cancellations.pop(request_id, None)
+
+    def _record_stopped_request(self, request_id: str, session_id: str) -> None:
+        phase = {"request_id": request_id, "session_id": session_id, "phase": "complete", "agent": "daise", "message": "Stopped."}
+        self._handle_chat_phase(phase)
+        state = self.request_states.setdefault(request_id, {"request_id": request_id, "session_id": session_id})
+        state.update({"status": "stopped", "phase": "complete", "phase_message": "Stopped.", "partial_response": "",
+                      "updated_at": time.time(), "completed_at": time.time()})
+        if state.get("intent_id"):
+            self.operator_actions.transition(
+                str(state["intent_id"]), status="cancelled", session_id=session_id, request_id=request_id,
+                reason_code="cancelled_by_operator", human_reason="The reply was stopped.",
+            )
+        stopped = {"request_id": request_id, "session_id": session_id, "error": "Stopped."}
+        if HAS_SOCKETIO and self.socketio:
+            self.socketio.emit("chat_error", stopped)
+        self._publish_live_event("chat_error", stopped)
 
     def _execute_chat_request(
         self,
@@ -2614,6 +2727,7 @@ class WebDashboard:
             },
         )
         self._publish_live_event("chat_turn_finished", {"request_id": request_id, "session_id": session_id})
+        raise_if_cancelled()
         if "result" not in chat_payload:
             raise RuntimeError(chat_payload.get("error") or "Chat request was not admitted")
         result = chat_payload["result"]

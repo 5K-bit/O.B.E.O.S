@@ -9,6 +9,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .config import paths
 from .conversation_memory import ConversationMemoryService, conversation_memory_service
+from .private_files import is_private_file
 
 
 SCHEMA_VERSION = "1.0"
@@ -142,6 +143,9 @@ class FileScopeService:
             "event_id": event.id,
             "roots": self.list_roots(),
         }
+
+    def can_read(self, path: str) -> bool:
+        return bool(self._access_decision(self._resolve_path(path), mode="read")["allowed"])
 
     def map_path(
         self,
@@ -372,6 +376,15 @@ class FileScopeService:
 
     def _access_decision(self, path: Path, *, mode: str) -> Dict[str, Any]:
         state = self._path_state(path)
+        if mode == "read" and is_private_file(path):
+            return {
+                "allowed": False,
+                "scope_state": state,
+                "reason_code": "private_file",
+                "human_reason": "This file holds keys or logins, so its contents stay on this PC.",
+                "path": str(path),
+                "mode": mode,
+            }
         if state in {"governed", "approved"}:
             return {
                 "allowed": True,

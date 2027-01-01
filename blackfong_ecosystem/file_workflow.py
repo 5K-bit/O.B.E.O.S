@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from .config import paths
 from .conversation_memory import ConversationMemoryService, conversation_memory_service
 from .policy_engine import PolicyEngine, SCHEMA_VERSION
+from .private_files import is_private_file
 
 
 FILE_WORKFLOW_STATES = {
@@ -445,6 +446,8 @@ class FileWorkflowService:
             return self._deny("inside_denied_root", path)
         if any(part.startswith(".") or part in WorkspacePolicy([], [], []).blocked_path_parts for part in path.parts):
             return self._deny("hidden_or_system_path_blocked", path)
+        if is_private_file(path):
+            return self._deny("private_file", path)
         if mutation and self._within_any(path, self.read_only_roots):
             return self._deny("read_only_root", path)
         return {

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
+from ..cancellation import RequestCancelled, raise_if_cancelled
 from ..chat_backends import ChatBackendError
 from ..identity_semantics import identity_registry
 from ..memory_learning import NOT_THE_OPERATOR
@@ -502,7 +503,6 @@ def process_request_v1(
     def model_callable(text: str, reasoning_context: ReasoningContext) -> str:
         nonlocal backend_meta
         from ..daise_identity import IDENTITY_AND_TRUTH_PROMPT, runtime_truth_message
-        from ..cancellation import RequestCancelled
         system_prompt = (
             IDENTITY_AND_TRUTH_PROMPT +
             "Reason with the model first. Retrieved evidence is optional context, not an answer. "
@@ -579,6 +579,7 @@ def process_request_v1(
             )
         except Exception:
             specialist_result = None
+    raise_if_cancelled()  # a stopped reply is never saved, nor replaced with a stand-in
 
     grounded_conversation_override = getattr(daise, "_grounded_conversation_override_for_generic_report", None)
     if callable(grounded_conversation_override) and isinstance(specialist_result, Mapping):

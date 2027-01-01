@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 import time
 
+from .cancellation import raise_if_cancelled
 from .config import paths
 from .earth.lease import RuntimeLease
 
@@ -25,6 +26,7 @@ def session_turn(session_id, wait_seconds=0.0):
                 raise SessionBusy(
                     "This session already has a pending turn; wait or cancel it before sending again."
                 ) from exc
+            raise_if_cancelled()
             time.sleep(0.1)
     try:
         yield
