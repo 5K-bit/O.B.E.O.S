@@ -1587,6 +1587,23 @@ class WebDashboard:
                 return jsonify({"error": "Trace not found"}), 404
             return jsonify(trace)
 
+        @self.app.route("/api/request/<request_id>/progress")
+        def get_request_progress(request_id: str):
+            """What a phone needs while it waits, without the full trace. Forgotten when the hub restarts."""
+            state = self.request_states.get(request_id)
+            if state is None:
+                return jsonify({"error": "Request not found"}), 404
+            status = str(state.get("status") or "pending")
+            if request_id in self.request_threads:
+                status = "pending"  # the reply's details are still being recorded
+            return jsonify({
+                "request_id": request_id,
+                "status": status,
+                "phase_message": state.get("phase_message"),
+                "model": state.get("model"),
+                "partial_response": str(state.get("partial_response") or "") if status == "pending" else "",
+            })
+
         @self.app.route("/api/session/<session_id>/replay", methods=["POST"])
         def replay_session(session_id: str):
             details = self.memory_service.get_session_details(session_id)
@@ -2559,6 +2576,8 @@ class WebDashboard:
 
         def stream_callback(token: str) -> None:
             stream_tokens.append(str(token))
+            if request_id in self.request_states:
+                self.request_states[request_id]["partial_response"] = "".join(stream_tokens)
             self._publish_live_event(
                 "chat_token",
                 {
