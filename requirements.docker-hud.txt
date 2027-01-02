@@ -8,3 +8,4 @@ psutil>=5.9.0
 SQLAlchemy==2.0.25
 chromadb>=0.4.22,<0.5
 structlog>=24.0.0
+Pillow>=10.0.0

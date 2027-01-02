@@ -173,9 +173,18 @@ class ChatSettings:
     # pulled locally) for reliable instruction-following. See
     # docs/next-patch-readme.md P11. To go back to the llama.cpp path, set
     # daise_backend back to "llamacpp".
-    daise_model: str = "llama3.2:3b"
+    #
+    # 2026-12-28: back to gemma4-heretic, through Ollama. Replaying the operator's own chats, it held the
+    # thread and answered plainly while llama3.2:3b got its own name wrong and invented memories. The
+    # leaked planning above did not appear through Ollama with thinking off. A machine without this
+    # model uses daise_fallback_model.
+    daise_model: str = "gemma4-heretic:latest"
+    daise_fallback_model: str = "llama3.2:3b"
     daise_backend: str = "ollama"
-    daise_num_predict: int = 2048
+    daise_temperature: float = 0.7
+    # Time allowed for her first word. Reading a long conversation again takes minutes on a laptop CPU.
+    daise_timeout: float = 240.0
+    daise_num_predict: int = 1024
     daise_num_ctx: int = 8192
     # On the supported ThinkPad's Intel UHD iGPU, the local CPU measured faster
     # than GPU offload for the configured D.A.I.S.E. model. Keep this override
@@ -383,8 +392,11 @@ class ChatSettings:
         return ChatSettings(
             backend=os.getenv("BLACKFONG_CHAT_BACKEND", "ollama"),
             daise_backend=os.getenv("BLACKFONG_DAISE_BACKEND", "ollama").strip().lower() or "ollama",
-            daise_model=os.getenv("BLACKFONG_DAISE_MODEL", os.getenv("BLACKFONG_JARVIS_MODEL", "llama3.2:3b")),
-            daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "2048")),
+            daise_model=os.getenv("BLACKFONG_DAISE_MODEL", os.getenv("BLACKFONG_JARVIS_MODEL", "gemma4-heretic:latest")),
+            daise_fallback_model=os.getenv("BLACKFONG_DAISE_FALLBACK_MODEL", "llama3.2:3b").strip(),
+            daise_temperature=float(os.getenv("BLACKFONG_DAISE_TEMPERATURE", "0.7")),
+            daise_timeout=float(os.getenv("BLACKFONG_DAISE_TIMEOUT", "240")),
+            daise_num_predict=int(os.getenv("BLACKFONG_DAISE_NUM_PREDICT", "1024")),
             daise_num_ctx=int(os.getenv("BLACKFONG_DAISE_NUM_CTX", "8192")),
             daise_num_gpu=int(os.getenv("BLACKFONG_DAISE_NUM_GPU", "0")),
             daise_keep_alive=os.getenv("BLACKFONG_DAISE_KEEP_ALIVE", "").strip() or "-1m",

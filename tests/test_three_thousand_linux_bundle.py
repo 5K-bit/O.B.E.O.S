@@ -15,7 +15,7 @@ from click.testing import CliRunner
 
 from blackfong_ecosystem.cli import cli
 from blackfong_ecosystem.event_api_service import EVENT_URL
-from blackfong_ecosystem.obeos_linux import OBEOSLinuxPlatformService
+from blackfong_ecosystem.obeos_linux import OBEOS_LINUX_REQUIREMENTS, OBEOSLinuxPlatformService
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -89,6 +89,16 @@ def test_the_bootstrap_installs_3000_and_its_system_libraries(bundle):
     assert "pip install -c /opt/blackfong/requirements-obeos-linux.txt -e /opt/blackfong/3000-main" in text
     assert "ln -sf /opt/obeos/bin/3000.sh /usr/local/bin/3000" in text
     assert "libgl1 libglib2.0-0t64" in text
+
+
+def test_new_dependencies_reach_the_linux_install():
+    """It installs OBEOS without its dependencies, from a list of its own, so a new one is easily forgotten."""
+    def names(requirements):
+        return {re.match(r"[A-Za-z0-9_.-]+", line).group().lower() for line in requirements}
+
+    project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    left_out = {"chromadb", "tokenizers", "networkx", "keyring", "fastapi", "uvicorn", "watchdog", "pytest", "winotify"}
+    assert names(project["dependencies"]) - names(OBEOS_LINUX_REQUIREMENTS) == left_out
 
 
 def test_the_bootstrap_starts_the_event_api(bundle):

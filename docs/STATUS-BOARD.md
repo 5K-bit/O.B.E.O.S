@@ -37,7 +37,7 @@ not, it goes in the parking lot.
 | Leftover worktree | Removed (it was clean, and its branch is kept) |
 | Backups | `Documents/Projects 2026/obeos-wip-backups/` |
 | Issue #17 BES-1 validation backlog | Open |
-| **D.A.I.S.E. daily chat** | **Live since 2026-12-26** (PR #21), learning from chats included. `llama3.2:3b` on BLACKFONG. In a quiet five-question test, replies started in 0.8–7.7 s, three of five under the 5 s target. They took up to 20 s when two programs used the model at once. The small model still gets details wrong |
+| **D.A.I.S.E. daily chat** | **Live since 2026-12-26** (PR #21), learning from chats included. `gemma4-heretic` on BLACKFONG since 2026-12-28. The figures that follow are for the earlier `llama3.2:3b`. In a quiet five-question test, replies started in 0.8–7.7 s, three of five under the 5 s target. They took up to 20 s when two programs used the model at once. The small model still gets details wrong |
 
 ## Completed projects
 

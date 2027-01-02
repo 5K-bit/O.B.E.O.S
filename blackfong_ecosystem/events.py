@@ -115,6 +115,7 @@ EVENT_TYPES = {
     "reasoning_trace",
     "agent_query",
     "agent_response",
+    "reply_feedback",
     "routing_decision",
     "memory_retrieval",
     "agent_report",

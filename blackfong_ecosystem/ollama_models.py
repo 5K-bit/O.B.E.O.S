@@ -64,7 +64,9 @@ def model_is_installed(model_name: str, installed: Optional[Set[str]] = None) ->
     tags = installed if installed is not None else fetch_installed_models()
     if normalized in tags:
         return True
-    base = normalized.split(":", 1)[0]
+    base, _, tag_name = normalized.partition(":")
+    if tag_name and tag_name != "latest":
+        return False  # llama3.2:1b being installed does not make llama3.2:3b answer
     return any(tag == base or tag.startswith(f"{base}:") for tag in tags)
 
 

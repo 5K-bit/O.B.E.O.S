@@ -18,15 +18,17 @@ from blackfong_ecosystem.chat_backends import (
     ChatBackendError,
     ChatBackendResult,
     HeuristicChatBackend,
+    MODEL_FAILURE_PHRASES,
     build_agent_chat_backend,
 )
+from blackfong_ecosystem.chat_pictures import pictures_for_model
 from blackfong_ecosystem.config import chat_settings
 from blackfong_ecosystem.daise_identity import (
     chat_system_prompt,
     grounded_answer_message,
     runtime_truth_message,
 )
-from blackfong_ecosystem.history_budget import estimated_tokens, recent_history
+from blackfong_ecosystem.history_budget import CHAT_HISTORY_TOKENS, HISTORY_BLOCK, estimated_tokens, recent_history
 from blackfong_ecosystem.conversation_memory import conversation_memory_service
 from blackfong_ecosystem.model_routing import (
     backend_options_for_context,
@@ -53,6 +55,28 @@ _REPEATED_NAME_LINE = re.compile(
     r'^- (?:Preferred operator name: .*|Address the operator naturally as .*|\[operator_fact\] The operator asked to be called .*'
     r'|Grounded facts:(?: you asked me to call you "[^"]*";?)+)$'
 )
+
+
+# What each kind of background is, said plainly. Inner names such as "[active_work_item]" ended up in replies.
+_BACKGROUND_LABELS = (
+    ("Bounded retrieval context:", "What you know about O.B.E.O.S.:"),
+    ("Operator profile:", "About the person you are talking to:"),
+    ("Relevant global memory:", "Memories from earlier conversations:"),
+    ("Session summaries:", "Memories of this conversation so far:"),
+)
+
+
+def _label_background(text: str) -> str:
+    for inner, plain in _BACKGROUND_LABELS:
+        text = re.sub(rf"(?m)^{re.escape(inner)}", plain, text)
+    return re.sub(r"(?m)^- \[[a-z_]+\] ", "- ", text)
+
+
+def _history_limit(context: Dict[str, Any]) -> int:
+    """Most history tokens a turn may carry. A deep turn is a choice to wait for a fuller answer."""
+    half = int(getattr(chat_settings, "daise_num_ctx", 8192) or 8192) // 2
+    mode = normalize_response_mode(context.get("analysis_mode") or context.get("response_mode"))
+    return half if mode == "deep" else min(half, CHAT_HISTORY_TOKENS)
 
 
 def _without_echoes(prompt_context: str, user_input: str) -> str:
@@ -332,82 +356,9 @@ class JARVISAgent(Agent):
         requested_mode = normalize_response_mode(context.get("analysis_mode") or context.get("response_mode"))
         chat_backend = self.chat_backend if self._chat_backend_explicit else build_routed_chat_backend("jarvis", generation_mode)
         backend_health = self._resolve_backend_health(context)
-        recovery_probe_attempted = self._allow_conversational_recovery_probe(
-            backend_health,
-            user_input=user_input,
-            context=context,
-            prompt_metrics=prompt_metrics,
-            generation_mode=generation_mode,
-        ) or (
-            str(backend_health.get("state") or "").strip().lower() == "degraded"
-            and bool(backend_health.get("allow_recovery_probe"))
-        )
-        backend_options = self._apply_backend_health_overrides(
-            backend_options,
-            backend_health,
-            recovery_probe=recovery_probe_attempted,
-        )
+        # Past trouble never decides this turn: the model is always asked, with its full time allowance.
+        recovery_probe_attempted = str(backend_health.get("state") or "").strip().lower() in {"degraded", "unavailable"}
         backend_chain = self._backend_chain_preview(chat_backend, generation_mode, backend_options)
-        if self._should_force_fallback(
-            backend_health,
-            user_input=user_input,
-            context=context,
-            prompt_metrics=prompt_metrics,
-            generation_mode=generation_mode,
-        ):
-            bounded_fallback = self._bounded_context_fallback_response(
-                user_input=user_input,
-                context=context,
-                backend_error=self._backend_health_reason(backend_health),
-                primary_provider=getattr(chat_backend, "provider_name", None),
-            )
-            generic_fallback_used = bounded_fallback is None
-            backend_result = bounded_fallback or self.fallback_backend.generate(
-                messages,
-                backend_error=self._backend_health_reason(backend_health),
-                fallback_reason=self._backend_health_reason(backend_health),
-                provider=getattr(chat_backend, "provider_name", "ollama"),
-                model=getattr(chat_backend, "model", None),
-                backend_health=backend_health,
-            )
-            metadata = dict(backend_result.metadata or {})
-            metadata.update(
-                {
-                    "fallback_reason": self._backend_health_reason(backend_health),
-                    "backend_health": backend_health,
-                    "preemptive_fallback": True,
-                    "mode": backend_options.get("mode"),
-                    "response_path": metadata.get("response_path") or "preemptive_fallback",
-                    "health_forced_fallback": True,
-                    "fallback_trigger": "backend_health",
-                    "model_chain": backend_chain,
-                    "selected_model": backend_chain[0] if backend_chain else getattr(chat_backend, "model", None),
-                    "effective_timeout_s": backend_options.get("timeout"),
-                    "streamed": False,
-                    "backend_health_state_at_request": backend_health.get("state"),
-                    "recovery_probe_attempted": recovery_probe_attempted,
-                    "recovery_probe_succeeded": False,
-                    "degraded_reason": backend_health.get("degraded_reason"),
-                    "recovery_reason": backend_health.get("recovery_reason"),
-                    "timeout_window_seconds": backend_health.get("timeout_window_seconds"),
-                    "live_lane_attempted": False,
-                    "fallback_mode": "preemptive",
-                }
-            )
-            metadata["prompt_metrics"] = prompt_metrics
-            metadata.setdefault("prompt_message_count", prompt_metrics.get("message_count"))
-            metadata.setdefault("prompt_chars", prompt_metrics.get("prompt_chars"))
-            metadata.setdefault("approx_prompt_tokens", prompt_metrics.get("approx_prompt_tokens"))
-            metadata["requested_mode"] = requested_mode
-            metadata["generation_mode"] = generation_mode
-            return backend_result.text, {
-                "provider": (
-                    getattr(chat_backend, "provider_name", None) or backend_result.provider
-                ) if generic_fallback_used else backend_result.provider,
-                "model": backend_result.model,
-                "metadata": metadata,
-                "backend_error": self._backend_health_reason(backend_health),
-            }
         generic_fallback_used = False
         try:
             stream_callback = context.get("stream_callback")
@@ -427,11 +378,9 @@ class JARVISAgent(Agent):
                 metadata["response_complete"] = False
             metadata.setdefault("response_path", "live_model")
             if stream_callback is not None and hasattr(chat_backend, "prime_next_turn"):
-                next_window = (context.get("memory_context", {}).get("memory_profile") or {}).get("next_transcript_window")
                 chat_backend.prime_next_turn(
                     messages, user_input, backend_result.text,
-                    # The window counts the operator's next message, which is not history yet.
-                    keep_history=int(next_window) - 1 if next_window else None,
+                    keep_history=self._next_history_length(user_input, backend_result.text, context),
                     **backend_options,
                 )
             metadata.setdefault("health_forced_fallback", False)
@@ -485,10 +434,7 @@ class JARVISAgent(Agent):
                     "effective_timeout_s": getattr(exc, "metadata", {}).get("effective_timeout_s") or getattr(exc, "metadata", {}).get("timeout_s") or backend_options.get("timeout"),
                     "streamed": bool(stream_callback is not None),
                     "backend_health_state_at_request": backend_health.get("state"),
-                    "recovery_probe_attempted": (
-                        str(backend_health.get("state") or "").strip().lower() == "degraded"
-                        and bool(backend_health.get("allow_recovery_probe"))
-                    ),
+                    "recovery_probe_attempted": recovery_probe_attempted,
                     "recovery_probe_succeeded": False,
                     "degraded_reason": backend_health.get("degraded_reason"),
                     "recovery_reason": backend_health.get("recovery_reason"),
@@ -527,6 +473,20 @@ class JARVISAgent(Agent):
             "backend_error": backend_error,
         }
 
+    @staticmethod
+    def _next_history_length(user_input: str, reply: str, context: Dict[str, Any]) -> Optional[int]:
+        """How many messages the next prompt will keep, so dropping old ones is read ahead of time too."""
+        profile = (context.get("memory_context") or {}).get("memory_profile") or {}
+        upcoming = [
+            *(context.get("_transcript_window") or []),
+            {"role": "user", "text": user_input},
+            {"role": "assistant", "text": reply},
+        ]
+        if profile.get("next_transcript_window"):
+            # The window counts the operator's next message, which is not history yet.
+            upcoming = upcoming[-(int(profile["next_transcript_window"]) - 1):]
+        return len(recent_history(upcoming, _history_limit(context), block=HISTORY_BLOCK)) or None
+
     def _effective_generation_mode(self, user_input: str, context: Dict[str, Any]) -> str:
         """Honor the selected generation lane instead of silently downgrading it."""
         requested_mode = normalize_response_mode(context.get("analysis_mode") or context.get("response_mode"))
@@ -537,126 +497,6 @@ class JARVISAgent(Agent):
         memory_context = context.get("memory_context") or {}
         candidate = memory_context.get("backend_health") or context.get("backend_health") or {}
         return dict(candidate) if isinstance(candidate, dict) else {}
-
-    def _apply_backend_health_overrides(
-        self,
-        options: Dict[str, Any],
-        backend_health: Dict[str, Any],
-        *,
-        recovery_probe: bool = False,
-    ) -> Dict[str, Any]:
-        state = str(backend_health.get("state") or "").strip().lower()
-        if state not in {"degraded", "unavailable"}:
-            return dict(options)
-        adjusted = dict(options)
-        mode = normalize_response_mode(adjusted.get("mode"))
-        if recovery_probe:
-            # A probe is the deliberate attempt to restore the live model after
-            # a transient failure. Keep its normal mode budget so a slow local
-            # model can recover; still prevent retries and model-chain churn.
-            adjusted["max_attempts"] = 1
-            adjusted["retry_read_timeout"] = False
-            adjusted["disable_chain_fallbacks"] = True
-            return adjusted
-        if state == "unavailable":
-            adjusted["timeout"] = 0.0
-            adjusted["max_attempts"] = 0
-            adjusted["retry_read_timeout"] = False
-            return adjusted
-        degraded_timeout_caps = {
-            "fast": 8.0,
-            "standard": 30.0,
-            "deep": 60.0,
-        }
-        try:
-            current_timeout = float(adjusted.get("timeout") or 0.0)
-        except (TypeError, ValueError):
-            current_timeout = 0.0
-        adjusted["timeout"] = min(current_timeout, degraded_timeout_caps.get(mode, 18.0)) if current_timeout > 0 else degraded_timeout_caps.get(mode, 18.0)
-        adjusted["max_attempts"] = 1
-        adjusted["retry_read_timeout"] = False
-        adjusted["disable_chain_fallbacks"] = True
-        return adjusted
-
-    @staticmethod
-    def _backend_health_reason(backend_health: Dict[str, Any]) -> str:
-        state = str(backend_health.get("state") or "").strip().lower()
-        error = str(backend_health.get("last_backend_error") or "").strip()
-        if state == "unavailable":
-            return error or "The local model backend is currently unavailable."
-        if state == "degraded":
-            return error or "The local model backend is currently degraded."
-        return error or "The local model backend reported a degraded state."
-
-    def _should_force_fallback(
-        self,
-        backend_health: Dict[str, Any],
-        *,
-        user_input: str = "",
-        context: Optional[Dict[str, Any]] = None,
-        prompt_metrics: Optional[Dict[str, Any]] = None,
-        generation_mode: Optional[str] = None,
-    ) -> bool:
-        state = str(backend_health.get("state") or "").strip().lower()
-        if state == "unavailable":
-            return True
-        if state != "degraded":
-            return False
-        if self._allow_conversational_recovery_probe(
-            backend_health,
-            user_input=user_input,
-            context=context,
-            prompt_metrics=prompt_metrics,
-            generation_mode=generation_mode,
-        ):
-            return False
-        if backend_health.get("repeated_recent_failures"):
-            return True
-        return not bool(backend_health.get("allow_recovery_probe"))
-
-    @staticmethod
-    def _allow_conversational_recovery_probe(
-        backend_health: Dict[str, Any],
-        *,
-        user_input: str = "",
-        context: Optional[Dict[str, Any]] = None,
-        prompt_metrics: Optional[Dict[str, Any]] = None,
-        generation_mode: Optional[str] = None,
-    ) -> bool:
-        if str(backend_health.get("state") or "").strip().lower() != "degraded":
-            return False
-        if bool(backend_health.get("allow_recovery_probe")):
-            return True
-        if not bool(backend_health.get("repeated_recent_failures")):
-            return False
-        metrics = dict(prompt_metrics or {})
-        memory_context = dict(((context or {}).get("memory_context") or {}))
-        if str(generation_mode or "").strip().lower() not in {"standard", "fast"}:
-            return False
-        grounded_conversation = bool(metrics.get("grounded_conversation")) or bool(
-            str((memory_context.get("grounded_conversation_answer") or {}).get("answer") or "").strip()
-        )
-        if not grounded_conversation:
-            return False
-        followup_continuity = bool(metrics.get("followup_continuity_guidance"))
-        if not followup_continuity:
-            lowered = str(user_input or "").strip().lower()
-            continuity_flags = conversation_memory_service._conversational_followup_flags(lowered)
-            followup_continuity = bool(
-                continuity_flags.get("ultra_short_followup")
-                or continuity_flags.get("short_scope_followup")
-                or continuity_flags.get("environment_followup")
-                or continuity_flags.get("referential_followup")
-            )
-        if not followup_continuity:
-            return False
-        approx_prompt_tokens = int(metrics.get("approx_prompt_tokens") or 0)
-        if approx_prompt_tokens and approx_prompt_tokens > 1800:
-            return False
-        semantic_hits = int(metrics.get("semantic_hits") or 0)
-        if semantic_hits > 6:
-            return False
-        return True
 
     def _grounded_memory_response(self, context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         memory_context = context.get("memory_context") or {}
@@ -727,112 +567,15 @@ class JARVISAgent(Agent):
         primary_provider: Optional[str] = None,
     ) -> Optional[ChatBackendResult]:
         memory_context = context.get("memory_context") or {}
-        operator_profile = dict(memory_context.get("operator_profile") or {})
-        active_work = [
-            str(item).strip()
-            for item in list(operator_profile.get("active_work") or [])
-            if str(item).strip()
-        ]
         grounded_knowledge = memory_context.get("grounded_knowledge_answer") or {}
-        grounded_conversation = memory_context.get("grounded_conversation_answer") or {}
-        knowledge_context = str(memory_context.get("knowledge_context") or "").strip()
-        citations = list(memory_context.get("citations") or [])
-        backend_health = dict(memory_context.get("backend_health") or {})
-        lowered = str(user_input or "").strip().lower()
-
-        answer = ""
-        if self._is_social_checkin_prompt(lowered):
-            answer = self._compose_social_checkin_fallback(active_work, operator_profile)
-        elif self._is_runtime_status_prompt(lowered):
-            answer = self._compose_runtime_status_fallback(
-                active_work=active_work,
-                operator_profile=operator_profile,
-                backend_health=backend_health,
-                transport=str(context.get("transport") or memory_context.get("transport") or "").strip(),
-                user_input=user_input,
-            )
-        elif active_work and any(
-            phrase in lowered
-            for phrase in (
-                "improve obeos",
-                "improve your system",
-                "improve the ecosystem",
-                "improve response time",
-                "response time",
-                "faster replies",
-                "faster responses",
-                "latency",
-                "what should we work on",
-                "what should we improve",
-            )
+        answer = str(grounded_knowledge.get("answer") or "").strip()
+        if (
+            not answer
+            or self._looks_like_raw_knowledge_dump(answer)
+            or not self._should_use_grounded_knowledge(str(user_input or "").strip().lower(), list(memory_context.get("citations") or []))
         ):
-            answer = self._compose_active_work_fallback(active_work)
-        elif active_work and any(
-            phrase in lowered
-            for phrase in (
-                "everything going on",
-                "what is happening with us right now",
-                "what should i know about the project",
-                "overall situation right now",
-                "what should i be thinking about right now",
-                "what should i be thinking about",
-            )
-        ):
-            answer = self._compose_state_summary_fallback(active_work, operator_profile)
-        elif active_work and any(
-            phrase in lowered
-            for phrase in (
-                "our work",
-                "all this",
-                "everything we are doing",
-                "everything we're doing",
-                "what do you think this is becoming",
-                "what this is becoming",
-                "about us and this project",
-                "where do you think all of this is headed",
-                "where is this headed",
-                "sum up everything",
-            )
-        ):
-            answer = self._compose_project_direction_fallback(active_work, operator_profile)
-        elif (
-            grounded_knowledge
-            and str(grounded_knowledge.get("answer") or "").strip()
-            and not self._looks_like_raw_knowledge_dump(str(grounded_knowledge.get("answer") or ""))
-            and self._should_use_grounded_knowledge(lowered, citations)
-        ):
-            answer = str(grounded_knowledge.get("answer") or "").strip()
-        elif grounded_conversation and str(grounded_conversation.get("answer") or "").strip():
-            answer = str(grounded_conversation.get("answer") or "").strip()
-        elif knowledge_context and self._should_use_grounded_knowledge(lowered, citations):
-            answer = self._compose_knowledge_context_fallback(
-                user_input=user_input,
-                knowledge_context=knowledge_context,
-                citations=citations,
-            )
-        elif active_work and any(
-            phrase in lowered
-            for phrase in (
-                "recent updates",
-                "what changed",
-                "where did we leave off",
-                "what are we working on",
-                "what have we been working on",
-            )
-        ):
-            answer = (
-                "From the local O.B.E.O.S. context I still have in focus, "
-                f"we have been working on {self._join_items(active_work[:3])}."
-            )
-
-        if not answer:
             return None
-
-        if "live model lane" not in answer.lower():
-            answer = (
-                f"{answer.rstrip()} The live model lane missed this turn, "
-                "so I am answering from bounded local O.B.E.O.S. memory and knowledge instead."
-            )
+        answer = f"My language model did not answer just now, so this is straight from your saved documents:\n\n{answer}"
         return ChatBackendResult(
             text=answer,
             provider=(
@@ -848,166 +591,6 @@ class JARVISAgent(Agent):
                 "fallback_provider": "heuristic",
                 "fallback_model": "bounded-context-grounded",
             },
-        )
-
-    def _compose_active_work_fallback(self, active_work: List[str]) -> str:
-        focused = active_work[:3]
-        if not focused:
-            return ""
-        return (
-            "Based on the strongest current O.B.E.O.S. work tracks I still have in memory, "
-            f"the highest-value improvements right now are {self._join_items(focused)}."
-        )
-
-    def _compose_project_direction_fallback(
-        self,
-        active_work: List[str],
-        operator_profile: Dict[str, Any],
-    ) -> str:
-        focused = active_work[:3]
-        preferred_name = str(operator_profile.get("preferred_name") or "").strip()
-        opening = "From the strongest grounded O.B.E.O.S. context I still have"
-        if preferred_name:
-            opening = f"{preferred_name}, from the strongest grounded O.B.E.O.S. context I still have"
-        return (
-            f"{opening}, this work is becoming a more coherent living system instead of a fragile chat shell. "
-            f"The clearest current threads are {self._join_items(focused)}, and they all point toward something more grounded, observable, and dependable."
-        )
-
-    def _compose_state_summary_fallback(
-        self,
-        active_work: List[str],
-        operator_profile: Dict[str, Any],
-    ) -> str:
-        focused = active_work[:3]
-        preferred_name = str(operator_profile.get("preferred_name") or "").strip()
-        opening = "From the strongest grounded O.B.E.O.S. state I still have"
-        if preferred_name:
-            opening = f"{preferred_name}, from the strongest grounded O.B.E.O.S. state I still have"
-        return (
-            f"{opening}, the overall situation right now centers on {self._join_items(focused)}. "
-            "Those are the tracks most likely to improve whether O.B.E.O.S. feels grounded, coherent, and dependable across its surfaces."
-        )
-
-    def _compose_social_checkin_fallback(
-        self,
-        active_work: List[str],
-        operator_profile: Dict[str, Any],
-    ) -> str:
-        preferred_name = str(operator_profile.get("preferred_name") or "").strip()
-        salutation = f"{preferred_name}, " if preferred_name else ""
-        if active_work:
-            return (
-                f"{salutation}I'm here, and still tracking {self._join_items(active_work[:2])} inside O.B.E.O.S."
-            )
-        return f"{salutation}I'm here and still present inside O.B.E.O.S."
-
-    def _compose_runtime_status_fallback(
-        self,
-        *,
-        active_work: List[str],
-        operator_profile: Dict[str, Any],
-        backend_health: Dict[str, Any],
-        transport: str,
-        user_input: str,
-    ) -> str:
-        preferred_name = str(operator_profile.get("preferred_name") or "").strip()
-        salutation = f"{preferred_name}, " if preferred_name else ""
-        parts: List[str] = []
-        lowered = str(user_input or "").strip().lower()
-        surface = transport.replace("_", " ").strip()
-        if any(token in lowered for token in ("which surface", "came from", "trace test")):
-            if surface:
-                parts.append(f"{salutation}this turn came through {surface}.")
-            else:
-                parts.append(f"{salutation}this turn came through the current O.B.E.O.S. surface.")
-        state = str(backend_health.get("state") or "").strip().lower()
-        if state == "degraded":
-            reason = str(backend_health.get("degraded_reason") or "recent backend issues").replace("_", " ").strip()
-            parts.append(f"The last runtime health I have is degraded because of {reason}.")
-            if backend_health.get("allow_recovery_probe"):
-                parts.append("A bounded live-model recovery probe is still allowed on the next turn.")
-        elif state:
-            parts.append(f"The last runtime health I have is {state}.")
-        else:
-            parts.append("I do not have a fresh runtime health snapshot in this fallback lane, but I am still present.")
-        if active_work:
-            parts.append(f"I still have {self._join_items(active_work[:2])} in focus.")
-        return " ".join(part.strip() for part in parts if part.strip()).strip()
-
-    def _compose_knowledge_context_fallback(
-        self,
-        *,
-        user_input: str,
-        knowledge_context: str,
-        citations: List[Dict[str, Any]],
-    ) -> str:
-        cleaned = re.sub(r"\s+", " ", knowledge_context).strip()
-        if not cleaned:
-            return ""
-        if self._looks_like_raw_knowledge_dump(cleaned):
-            return ""
-        cleaned = re.sub(r"^Bounded retrieval context:\s*", "", cleaned, flags=re.IGNORECASE)
-        cleaned = cleaned.replace("[truncated for standard chat latency]", "").strip()
-        cleaned = cleaned[:320].rstrip(" ,.;:-")
-        citation = citations[0] if citations else {}
-        collection = str(citation.get("collection") or "").strip()
-        title = str(citation.get("title") or citation.get("source_file") or "").strip()
-        lowered = str(user_input or "").strip().lower()
-        if any(token in lowered for token in ("how", "what", "explain", "resources", "architecture", "routing")):
-            prefix = "From bounded local O.B.E.O.S. knowledge"
-            if collection:
-                prefix += f" in {collection}"
-            if title:
-                prefix += f" ({title})"
-            return f"{prefix}, {cleaned}."
-        return cleaned + "."
-
-    @staticmethod
-    def _join_items(items: List[str]) -> str:
-        cleaned = [str(item).strip() for item in items if str(item).strip()]
-        if not cleaned:
-            return ""
-        if len(cleaned) == 1:
-            return cleaned[0]
-        if len(cleaned) == 2:
-            return f"{cleaned[0]} and {cleaned[1]}"
-        return ", ".join(cleaned[:-1]) + f", and {cleaned[-1]}"
-
-    @staticmethod
-    def _is_social_checkin_prompt(lowered: str) -> bool:
-        return any(
-            token in lowered
-            for token in (
-                "good evening",
-                "good morning",
-                "good afternoon",
-                "how are you",
-                "howre you",
-                "how's it going",
-                "hows it going",
-                "are you still there",
-                "still there",
-                "are you there",
-                "you still there",
-                "are you hungry",
-            )
-        )
-
-    @staticmethod
-    def _is_runtime_status_prompt(lowered: str) -> bool:
-        return any(
-            token in lowered
-            for token in (
-                "runtime status",
-                "system status",
-                "backend status",
-                "which surface",
-                "came from",
-                "trace test",
-                "runtime looking",
-                "backend alive",
-            )
         )
 
     @staticmethod
@@ -1092,6 +675,9 @@ class JARVISAgent(Agent):
         if _answered_by_the_map(context.get("memory_context") or {}):
             # Recorded facts, not a conversation: at Ollama's default the small model sometimes ignores them.
             options["temperature"] = 0.2
+        if context.get("picture_paths"):
+            # The backup models cannot see, and would describe a picture they were never shown.
+            options["disable_chain_fallbacks"] = True
         budget = _reply_char_budget(context)
         if budget:
             # Opt-in device display budget (e.g. Brilliant Frame lens, ~220 chars). Generating 2048
@@ -1119,7 +705,9 @@ class JARVISAgent(Agent):
             session_messages[-QUICK_TRANSCRIPT_FLOOR:] if prompt_mode.startswith("quick") else session_messages,
             current_input=user_input,
         )
-        guidance_text = str(grounded_conversation.get("answer") or "").strip()
+        # The templated "overall situation" answer is for when no model is available. Shown to the model it
+        # turned "steak or chicken?" into a report on HUD notifications, so only its kind is used here.
+        guidance_text = ""
         guidance_kind = str(grounded_conversation.get("kind") or "").strip()
         # With the real exchange in the transcript, a templated recap of it is redundant and often
         # garbled, and verified facts for this turn already answer what the template would.
@@ -1131,7 +719,7 @@ class JARVISAgent(Agent):
         if has_history:
             prompt_context = re.sub(r"(?m)^- Last stable assistant context:.*\n?", "", prompt_context)
             prompt_context = re.sub(r"(?m)^Conversation continuity:\n(?=\n|\Z)", "", prompt_context)
-        compact_stance = bool(guidance_text)
+        compact_stance = False
         if (has_history and guidance_kind == "followup") or str(
             (context.get("runtime_truth") or {}).get("response") or ""
         ).strip():
@@ -1141,7 +729,11 @@ class JARVISAgent(Agent):
             prompt_context=prompt_context,
             guidance_kind=guidance_kind,
         )
-        omitted_prompt_sections: set[str] = set()
+        # Advice about how to talk belongs in the system prompt; next to the message it becomes the subject.
+        omitted_prompt_sections: set[str] = {"Conversational stance"}
+        if has_history:
+            # Clipped recaps of messages she can already read in full.
+            omitted_prompt_sections.update({"Session summaries", "Conversation continuity"})
         if _reply_char_budget(context):
             # On a lens these only echo the question and the hub's own log lines, at ~5 s of reading per
             # turn on this CPU. Memory, verified facts and the real exchange still reach the model.
@@ -1197,7 +789,7 @@ class JARVISAgent(Agent):
                     "role": "system",
                     # The map's text introduces itself, and every heading takes her time to read.
                     "content": chat_prompt_context.removeprefix("Bounded retrieval context:\n") if from_the_map
-                    else f"Conversation memory and ecosystem context:\n{chat_prompt_context}",
+                    else _label_background(chat_prompt_context),
                 }
             )
         if isinstance(grounded_conversation, dict):
@@ -1218,7 +810,7 @@ class JARVISAgent(Agent):
                     flags=re.IGNORECASE | re.DOTALL,
                 )
                 continuity_body = " ".join(str((continuity_match.group("body") if continuity_match else "") or "").split()).strip()
-                if continuity_body:
+                if continuity_body and not has_history:
                     messages.append(
                         {
                             "role": "system",
@@ -1264,15 +856,16 @@ class JARVISAgent(Agent):
                 messages.append(truth_message)
 
         context_capacity = int(getattr(chat_settings, "daise_num_ctx", 8192) or 8192)
-        output_reserve = int(getattr(chat_settings, "daise_num_predict", 2048) or 2048)
+        output_reserve = int(getattr(chat_settings, "daise_num_predict", 1024) or 1024)
         reserved = sum(estimated_tokens(item["content"]) for item in messages)
         history_budget = max(0, min(
-            context_capacity // 3,
+            _history_limit(context),
             context_capacity - output_reserve - reserved - estimated_tokens(user_input) - 256,
         ))
         if transcript_messages and str(transcript_messages[-1].get("text", "")).strip() == user_input and transcript_messages[-1].get("role") == "user":
             transcript_messages = transcript_messages[:-1]
-        transcript_messages = recent_history(transcript_messages, history_budget)
+        context["_transcript_window"] = transcript_messages
+        transcript_messages = recent_history(transcript_messages, history_budget, block=HISTORY_BLOCK)
         history = []
         for message in transcript_messages:
             role = message.get("role", "user")
@@ -1290,6 +883,8 @@ class JARVISAgent(Agent):
 
         if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != user_input:
             messages.append({"role": "user", "content": user_input})
+        if context.get("picture_paths"):
+            messages[-1]["images"] = pictures_for_model(context["picture_paths"])
 
         prompt_chars = sum(len(message.get("content", "")) for message in messages)
         memory_prompt_metrics = dict(memory_context.get("prompt_metrics") or {})
@@ -1356,6 +951,7 @@ class JARVISAgent(Agent):
             lowered = text.lower()
             if role == "assistant":
                 harmful_patterns = (
+                    *MODEL_FAILURE_PHRASES,
                     "error processing request:",
                     "primary ollama response did not complete",
                     "using the local fallback path",

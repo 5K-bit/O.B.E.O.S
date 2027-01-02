@@ -12,6 +12,7 @@ import httpx
 from .config import chat_settings
 from .daise_identity import chat_system_prompt
 from .http_clients import client_for
+from .model_routing import active_daise_model
 from .cancellation import CancellationToken, cancellation_scope, cancellation_resource, raise_if_cancelled, RequestCancelled
 
 logger = logging.getLogger(__name__)
@@ -25,12 +26,12 @@ def warm_ollama_model(
     operator_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ping Ollama to load a model into memory."""
-    target_model = model or chat_settings.model_for_agent("daise")
+    target_model = model or active_daise_model()
     base_url = chat_settings.ollama_url.rstrip("/")
     options = {"num_predict": 1, "num_ctx": chat_settings.daise_num_ctx}
     use_daise_runtime = (
         chat_settings.daise_backend == "ollama"
-        and target_model == chat_settings.model_for_agent("daise")
+        and target_model == active_daise_model()
     )
     if use_daise_runtime:
         options.update(chat_settings.daise_load_options())
@@ -48,6 +49,8 @@ def warm_ollama_model(
         "keep_alive": target_keep_alive,
         "options": options,
     }
+    if use_daise_runtime:
+        payload["think"] = False  # as her turns send it, or the prompt read here is not the one they reuse
     started = time.perf_counter()
     try:
         with client_for(base_url, timeout=httpx.Timeout(connect=5.0, read=timeout, write=10.0, pool=5.0), trust_env=False) as client, cancellation_resource(client.close):
@@ -118,7 +121,7 @@ def warm_selected_model() -> Dict[str, Any]:
     if chat_settings.daise_backend == "llamacpp":
         from .llamacpp_process import wait_for_local_model
         return wait_for_local_model()
-    return warm_ollama_model(model=chat_settings.model_for_agent("daise"),
+    return warm_ollama_model(model=active_daise_model(),
                              timeout=chat_settings.ollama_timeout, operator_name=operator_name)
 
 
@@ -132,7 +135,7 @@ def selected_model_is_loaded() -> Optional[bool]:
             loaded = {str(item.get("name")) for item in response.json().get("models") or []}
     except Exception:
         return None
-    model = chat_settings.model_for_agent("daise")
+    model = active_daise_model()
     return bool(loaded & {model, f"{model}:latest"})
 
 
@@ -142,7 +145,7 @@ def keep_selected_model_loaded(stopped: threading.Event, *, every_seconds: float
         return
     while not stopped.wait(every_seconds):
         if selected_model_is_loaded() is False:
-            logger.info("daise_model_unloaded reloading=%s", chat_settings.model_for_agent("daise"))
+            logger.info("daise_model_unloaded reloading=%s", active_daise_model())
             warm_selected_model()
 
 

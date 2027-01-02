@@ -10,6 +10,9 @@ from .model_routing import normalize_response_mode, resolve_response_mode
 from .orchestrator_loader import OrchestratorUnavailable, load_unified_orchestrator
 from .session_turn import SessionBusy, session_turn
 
+# A message sent while she is still answering waits its turn instead of being refused.
+TURN_WAIT_SECONDS = 180.0
+
 
 class OperatorChatService:
     """Shared local chat runner for desktop-native surfaces."""
@@ -84,7 +87,7 @@ class OperatorChatService:
         if learner is not None:
             learner.pause()
         try:
-            with session_turn(session_id):
+            with session_turn(session_id, wait_seconds=TURN_WAIT_SECONDS):
                 result = orchestrator.process_input(
                     text,
                     input_modality,

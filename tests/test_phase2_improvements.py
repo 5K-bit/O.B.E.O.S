@@ -64,7 +64,7 @@ def test_operator_chat_with_detached_session_does_not_link_shared_surface(tmp_pa
     monkeypatch.setattr(operator_session, "SESSION_FILE", session_file)
     shared = operator_session.reset_operator_session()
     before = json.loads(session_file.read_text(encoding="utf-8"))
-    monkeypatch.setattr(operator_chat, "session_turn", lambda _session_id: nullcontext())
+    monkeypatch.setattr(operator_chat, "session_turn", lambda _session_id, wait_seconds=0: nullcontext())
 
     class Memory:
         @staticmethod

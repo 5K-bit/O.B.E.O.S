@@ -16,7 +16,7 @@ CONVERSATIONAL_WORDS = frozenset(
     a about again all also am an and any are as at be been being but by can could day did do does doing
     done for from get give go going good got great had has have hello help her here hey hi him his how i
     if in into is it its just know let like look make many may maybe me mean mine more morning much my
-    need night no not now of off oh ok okay on one or our out over please really right said same say see
+    explain feedback more need night no not provide towards now of off oh ok okay on one or our out over please really right said same say see
     she should show so some something still sure talk tell thank thanks that the their them then there
     these they thing things think this those time to today tonight too up us very want was way we well
     were what when where which who why will with work working would yeah yes you your daise
@@ -31,6 +31,35 @@ def subject_words(query: str) -> set[str]:
     """Words in a message that name something the knowledge index could hold."""
     words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019.]", "", str(query or "").lower()))
     return {word for word in words if len(word) > 2 and word not in CONVERSATIONAL_WORDS}
+
+
+_ASKS = re.compile(
+    r"\?|^\W*(?:(?:hey|ok|okay|so|and|but|now|please|daise)\W+)*(?:what|whats|who|whos|why|how|hows|when|where|which|can|could"
+    r"|would|will|should|do|does|did|is|are|am|was|were|has|have|tell|explain|describe|show|list|find|summari[sz]e"
+    r"|give|compare|check|look|read|open|help)\b",
+    re.IGNORECASE,
+)
+
+_ABOUT_THEMSELVES = re.compile(r"^\W*(?:\w+\W+){0,2}(?:i|im|ive|i['\u2019](?:m|ve|ll|d)|we|weve|we['\u2019](?:re|ve|ll))\b", re.IGNORECASE)
+_WANTS_TO_KNOW = re.compile(r"\b(?:to (?:know|hear|learn|understand|find out)|wonder(?:ing)?|curious)\b", re.IGNORECASE)
+
+
+def wants_a_lookup(query: str, subjects: set[str], previous_reply: str = "") -> bool:
+    """Whether an ordinary message is about something the records could answer.
+
+    Two shared words turned "This is a test message" into a report on prompt assembly, and "explain the
+    layers", about her own last reply, into one on map layers. What they say about themselves asks for
+    nothing either: "I made another improvement" was answered from the deployment record. Naming a part of the
+    system still brings its facts, from the component map.
+    """
+    if not _ASKS.search(str(query or "")):
+        remark = _ABOUT_THEMSELVES.search(str(query or "")) and not _WANTS_TO_KNOW.search(str(query or ""))
+        return len(subjects) >= 3 and not remark
+    if len(subjects) != 1:
+        return True
+    used = word_pattern(next(iter(subjects))).findall(str(previous_reply or ""))
+    # A capitalized word is a project's name, which its document explains better than her last reply did.
+    return not used or any(word[0].isupper() for word in used)
 
 
 def is_on_subject(hit: Dict[str, Any], subjects: set[str], hinted_collections: Sequence[str]) -> bool:
@@ -102,6 +131,7 @@ class SemanticRetrieval:
         query: str,
         retrieval_profile: str,
         skip_vector_search: bool,
+        previous_reply: str = "",
     ) -> Dict[str, Any]:
         settings = retrieval_profile_settings(retrieval_profile)
         empty = {
@@ -131,6 +161,8 @@ class SemanticRetrieval:
             component = self._component_context(query)
             if component is not None:
                 return component
+            if subjects and not hinted_collections and not wants_a_lookup(query, subjects, previous_reply):
+                return empty
         if ordinary_chat and subjects and not hinted_collections:
             document = self._project_document_context(subjects, query=query)
             if document is not None:

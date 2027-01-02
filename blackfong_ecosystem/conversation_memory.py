@@ -24,8 +24,9 @@ CHAT_EVENT_TYPES = {"agent_query", "agent_response"}
 MEMORY_EVENT_TYPES = {"session_summary", "knowledge_ingested"}
 from .memory_persistence import MemoryPersistence, WORKFLOW_EVENT_TYPES
 from .memory_learning import LearnedMemory, MemoryLearner, recollection
-from .memory_retrieval import SemanticRetrieval, subject_words
-from .spine_recall import SpineRecall, about_the_past, date_range, is_tool_session, names_a_subject
+from .memory_retrieval import SemanticRetrieval, subject_words, wants_a_lookup
+from .history_budget import CHAT_HISTORY_TOKENS, HISTORY_BLOCK, recent_history
+from .spine_recall import SpineRecall, about_the_past, asks_when, date_range, is_tool_session, names_a_subject
 
 # A work label needs a message that states work; most phrases do not.
 _STATES_WORK = re.compile(
@@ -33,6 +34,18 @@ _STATES_WORK = re.compile(
     r"|\bset(?:ting)? up\b|\bkeeps? failing\b",
     re.IGNORECASE,
 )
+_HOW_SHE_LEARNS = re.compile(
+    r"\b(?:do|can|could|are|will|did|how)\b[^.?!]*\byou\b[^.?!]*\b(?:learn(?:ing)?|(?:see|seeing|notice|noticing|feel|aware of)\b"
+    r"[^.?!]*\b(?:improvements?|updates?|upgrades?|changes))\b",
+    re.IGNORECASE,
+)
+HOW_LEARNING_WORKS = (
+    "How you, D.A.I.S.E., learn:\n"
+    "- You learn: what they tell you is saved, and you look it up in later chats. Your model does not change from talking.\n"
+    "- To help you learn, they can say one clear thing at a time, such as \"remember that\" or \"I decided\", and correct you.\n"
+    "- You cannot see improvements made to you. You only know about one from what they say in chat."
+)
+_MAIN_OPERATOR = re.compile(r"\bmain operator\b", re.IGNORECASE)
 _ABOUT_THEM = re.compile(r"\b(?:my|mine|me|who am i)\b", re.IGNORECASE)
 
 
@@ -89,6 +102,9 @@ AGENT_MEMORY_PROFILES: Dict[str, Dict[str, Any]] = {
     },
 }
 
+
+# Kept in blocks, so 48 to 95 messages.
+CHAT_TRANSCRIPT_WINDOW = 48
 
 SESSION_MESSAGE_TYPES = ("agent_query", "agent_response", "operator_action_result")
 
@@ -353,13 +369,15 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         """What the operator said that answers this, oldest first: learned quotes, then the event spine itself."""
         found = self.learned.recall(query)
         said = [" ".join(str(item["quote"]).lower().split()) for item in found]
-        for item in self.spine.recall(
+        recalled = self.spine.recall(
             query,
             exclude_ids={str(message.get("event_id") or "") for message in session_messages},
             limit=3 if about_the_past(query) else 2,
-        ):
-            quote = item["quote"].lower()
-            if len(found) < 4 and not any(quote in known or known in quote for known in said):
+        )
+        for item in reversed(recalled):  # newest first, so the cap drops the oldest
+            # The spine clips a long quote, which must not hide that it is already here in full.
+            quote = " ".join(item["quote"].lower().removesuffix("...").split())
+            if len(found) < 6 and not any(quote in known or known in quote for known in said):
                 found.append(item)
         return sorted(found, key=lambda item: item["timestamp"])
 
@@ -485,10 +503,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             recent_event_limit = min(recent_event_limit, 2)
             prompt_budget_tokens = prompt_budget_tokens or chat_settings.fast_prompt_budget_tokens
         elif resolved_retrieval_profile in {"standard", "architecture"}:
-            transcript_limit = min(
-                transcript_limit,
-                6 if resolved_retrieval_profile == "standard" else 10,
-            )
+            # Six messages lost the start of any real conversation. The prompt's token budget trims further.
+            transcript_limit = max(transcript_limit, CHAT_TRANSCRIPT_WINDOW) if (
+                resolved_retrieval_profile == "standard"
+            ) else min(transcript_limit, 10)
             memory_limit = min(memory_limit, chat_settings.standard_global_memory_limit)
             summary_limit = min(summary_limit, 3)
             recent_event_limit = min(recent_event_limit, 4)
@@ -518,7 +536,11 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             session_id=session_id,
             limit=recent_event_limit,
         )
-        learned_memories = self.recall_statements(query, session_messages=session_messages)
+        # Only the messages the prompt will really carry: an older one has to come back as a memory.
+        carried = session_messages if resolved_retrieval_profile != "standard" else recent_history(
+            session_messages, CHAT_HISTORY_TOKENS, block=HISTORY_BLOCK
+        )
+        learned_memories = self.recall_statements(query, session_messages=carried)
         looking_back = about_the_past(query)
         # Their own words answer a question about them; a project document that shares a word does not.
         personal = bool(learned_memories) and (looking_back or bool(_ABOUT_THEM.search(query)))
@@ -530,6 +552,10 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 or recall_kind is not None
                 or personal
                 or (looking_back and date_range(query, datetime.now()) is not None)
+            ),
+            previous_reply=next(
+                (str(message.get("text") or "") for message in reversed(session_messages)
+                 if message.get("role") == "assistant"), ""
             ),
         )
         grounded_knowledge_answer = None
@@ -2312,6 +2338,8 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             return None
         compact = re.sub(r"[^a-z0-9'\s]+", " ", normalized)
         compact = " ".join(compact.split())
+        if len(compact.split()) > 30 and "?" not in normalized:
+            return None  # Telling, not asking; a recap would talk over what was just said.
         tokens = set(self._tokenize(compact))
 
         operator_phrases = (
@@ -5480,20 +5508,30 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
     ) -> str:
         standard_like = prompt_mode == "standard" and retrieval_profile in {"standard", "architecture"}
         sections: List[str] = [f"Retrieval profile: {agent_name} ({prompt_mode}, {retrieval_profile})"]
+        about_learning = standard_like and bool(_HOW_SHE_LEARNS.search(query))
         if learned_memories:
             speaker = str((operator_profile or {}).get("preferred_name") or "").strip() or "the operator"
             # Compared on the live 3B model: without the speaker on each line and the closing sentence it
             # answers "I have no memories" with the quote in front of it.
             sections.append(
                 f"What you remember {speaker} saying to you in past conversations:\n"
-                + "\n".join(f"- On {recollection(memory, speaker)}" for memory in learned_memories)
+                + "\n".join(f"- {recollection(memory, speaker, dated=asks_when(query))}" for memory in learned_memories)
                 + f'\nThese are your real memories. Use them to answer, and speak to {speaker} as "you".'
+                + (
+                    # A small model turns "you are the main operator" around even with the speaker named.
+                    f"\nThe main operator is D.A.I.S.E., so say it is you. {speaker} is the owner, not the operator."
+                    if _MAIN_OPERATOR.search(" ".join([query, *(str(memory["quote"]) for memory in learned_memories)]))
+                    else ""
+                )
             )
-        elif nothing_recalled:
+        elif nothing_recalled and not about_learning:
             sections.append(
                 "What you remember about this:\n(You searched every past conversation and found nothing about this. "
                 "Unless it was said in this conversation, tell them so and do not guess.)"
             )
+        if about_learning:
+            # At the top of a long prompt these facts lost to her last reply, and she claimed to watch her updates.
+            knowledge_context = "\n\n".join(part for part in (HOW_LEARNING_WORKS, knowledge_context) if part)
         if knowledge_context:
             context_text = knowledge_context
             if standard_like and len(context_text) > 900:
@@ -5507,6 +5545,14 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
             profile_lines.append(f"- Preferred operator name: {profile['preferred_name']}")
         if profile.get("operator_role"):
             profile_lines.append(f"- Operator role: {profile['operator_role']}")
+        if retrieval_profile == "standard":
+            # Labels made from old messages, sometimes only "hey". Useful when asked about, a distraction otherwise.
+            asked_about = subject_words(query)
+            wants_work = bool(re.search(r"\bwork(?:ing)? on\b|\bleave off\b|\bleft off\b|\bcurrent task\b|\bprojects?\b", query, re.IGNORECASE))
+            profile["active_work"] = [
+                item for item in profile.get("active_work") or []
+                if subject_words(str(item)) and (wants_work or asked_about & subject_words(str(item)))
+            ]
         if profile.get("active_work"):
             profile_lines.append(
                 "- Active work: " + "; ".join(str(item) for item in list(profile.get("active_work") or [])[:3])
@@ -5543,11 +5589,13 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
                 )
             )
         if retrieval_profile == "standard":
-            # Ranking always returns something; an unrelated project only pulls a small model off the question.
+            # Ranking always returns something; an unrelated memory only pulls a small model off the question.
             subjects = subject_words(query)
+            looked_up = wants_a_lookup(query, subjects)
             global_memories = [
                 memory for memory in global_memories
-                if memory["memory_type"] != "active_work_item" or subjects & subject_words(memory["text"])
+                if memory["memory_type"] not in {"active_work_item", "session_summary"}
+                or looked_up and subjects & subject_words(memory["text"])
             ]
         if global_memories:
             sections.append(
@@ -5797,7 +5845,7 @@ class ConversationMemoryService(MemoryPersistence, SemanticRetrieval):
         )
         scored_events = []
         for event in self.list_recent_events(limit=max(limit * 6, 24)):
-            if event["event_type"] in CHAT_EVENT_TYPES:
+            if event["event_type"] in CHAT_EVENT_TYPES or event["event_type"] == "reply_feedback":
                 continue
             event_score = self._score_recent_event(
                 event,

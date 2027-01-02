@@ -126,7 +126,8 @@ def test_the_prompt_carries_the_quote_or_says_nothing_was_found(memory):
     def prompt(query):
         return memory.build_context(session_id="new", query=query, analysis_mode="standard")["prompt_context"]
 
-    assert "Sep 12" in prompt("what is my last name?") and "Robin Marsh" in prompt("what is my last name?")
+    assert "Robin Marsh" in prompt("what is my last name?") and "Sep 12" not in prompt("what is my last name?")
+    assert "Sep 12" in prompt("when did I tell you my last name?")
     assert "found nothing about this" in prompt("what did I say about penguins?")
     assert "What you remember" not in prompt("how do airplanes fly?")
 

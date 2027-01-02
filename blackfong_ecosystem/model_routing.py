@@ -238,7 +238,10 @@ def model_chain_for_agent(agent_name: Optional[str], response_mode: str) -> List
     agent = (agent_name or "jarvis").strip().lower()
     mode = normalize_response_mode(response_mode)
     if agent in {"daise", "jarvis"}:
-        raw = [chat_settings.daise_model]
+        # Only the first installed one is ever used: a missing model must not cost her her voice.
+        fallback = str(getattr(chat_settings, "daise_fallback_model", "") or "")
+        raw = [chat_settings.daise_model, *([fallback] if fallback else [])]
+        return filter_model_chain(raw)[:1]
     elif agent in {"coding", "coding_agent"}:
         raw = list(chat_settings.coding_model_chain())
     elif agent in {"voice", "voice_agent"}:
@@ -252,13 +255,20 @@ def model_chain_for_agent(agent_name: Optional[str], response_mode: str) -> List
     return filter_model_chain(raw)
 
 
+def active_daise_model() -> str:
+    """The model that will answer as D.A.I.S.E. on this machine."""
+    return model_chain_for_agent("daise", "standard")[0]
+
+
 def backend_options_for_context(context: Dict[str, Any], agent_name: str = "jarvis") -> Dict[str, Any]:
     """Ollama option bundle for the active response mode."""
     if agent_name.lower() in {"daise", "jarvis"}:
         # Response-mode retrieval may compact context, but it must not shorten
         # D.A.I.S.E.'s natural conversation budget or switch its configured model.
         options = {
-            "mode": "standard", "timeout": chat_settings.standard_timeout,
+            "mode": "standard", "timeout": chat_settings.daise_timeout,
+            "timeout_cap": chat_settings.daise_timeout,
+            "temperature": chat_settings.daise_temperature,
             "max_attempts": 1, "retry_read_timeout": False,
             "num_predict": chat_settings.daise_num_predict,
             "num_ctx": chat_settings.daise_num_ctx,
@@ -395,6 +405,8 @@ class OllamaRoutingChatBackend(OllamaChatBackend):
             cap = DEEP_CHAIN_TIMEOUT_CAP_S
         if normalized_chain_length > 1:
             cap = max(cap / normalized_chain_length, 8.0)
+        elif options.get("timeout_cap"):
+            cap = float(options["timeout_cap"])
         return min(timeout_value, cap)
 
     def generate(self, messages: Sequence[Dict[str, str]], **options: Any) -> Any:

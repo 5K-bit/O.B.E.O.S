@@ -28,12 +28,17 @@ _WORD_BUDGET = 60
 
 _PAST = re.compile(
     r"\b(?:remember|recall|remind me|did (?:i|we)|have (?:i|we)|had (?:i|we)|i(?:'ve| have)? (?:said|told|asked|mentioned|called)"
-    r"|we(?:'ve| have)? (?:talked?|discussed|said|decided|agreed|spoke)|last time|(?:past|previous|earlier|old) (?:chats?|conversations?|sessions?))\b",
+    r"|we(?:'ve| have)? (?:talked?|discussed|said|decided|agreed|spoke)|last time|(?:past|previous|earlier|old|last) (?:chats?|conversations?|sessions?|messages?))\b",
     re.IGNORECASE,
+)
+# Asks for the latest conversation itself, whatever it was about.
+_LAST_CONVERSATION = re.compile(
+    r"\b(?:last time|(?:last|previous|earlier) (?:chats?|conversations?|sessions?|messages?)|(?:leave|left) off)\b", re.IGNORECASE
 )
 _FUTURE = re.compile(r"\bremember (?:to|that|this)\b|\bwill you remember\b", re.IGNORECASE)
 _OVERVIEW = re.compile(r"\b(?:remember|recall|know|learn(?:ed)?|talk(?:ed)? about|discuss(?:ed)?)\b", re.IGNORECASE)
 _ABOUT_OPERATOR = re.compile(r"\b(?:about me|who (?:am i|i am))\b", re.IGNORECASE)
+_ASKS = re.compile(r"\?|^\W*(?:who|what|when|where|which|why|how|is|are|was|were|do|does|did|can|could|tell me)\b", re.IGNORECASE)
 _OPERATOR_FACT = re.compile(
     r"\b(?:i am (?:your|the|a|an) |my (?:\w+ ){1,2}(?:is|are|was) |i (?:also )?(?:created|made|work|live|have a|like|love|prefer|hate)\b|call+ me )",
     re.IGNORECASE,
@@ -42,12 +47,16 @@ _DEFINING = re.compile(
     _OPERATOR_FACT.pattern + r"|\b(?:you are (?:the|my|d\.a\.i\.s\.e|daise)\b|your name is |this is your |stands? for |congratulate |we decided )",
     re.IGNORECASE,
 )
+# A capitalized word inside a sentence: the name of a person, place or project.
+_NAMED = re.compile(r"(?<=[a-z,] )[A-Z][a-z]{2,}\b")
 # How a question about the past is phrased, as opposed to what it is about.
 _ASKING_WORDS = frozenset(
     """remember recall remind said say saying told tell ask asked mention mentioned talk talked discuss discussed
     conversation conversations chat chats session sessions past previous earlier last first ever when while ago did does
     day week month year yesterday today bring anything everything else know learn learned thought spoke
-    stand stands mean means meaning better role full middle whole exact exactly current currently""".split()
+    stand stands mean means meaning better role full middle whole exact exactly current currently
+    evening afternoon aware question questions answer answers asking listen listening feel feeling feels
+    message messages see cant dont doesnt didnt wont havent isnt arent couldnt wouldnt shouldnt never always""".split()
 )
 _KEPT_WHEN_LOOKING_BACK = frozenset({"work", "working", "morning", "night", "make"})
 _MONTHS = "january february march april may june july august september october november december".split()
@@ -69,6 +78,15 @@ def about_the_past(query: str) -> bool:
     """Whether the operator is asking what was said before, rather than about the world or the system now."""
     text = str(query or "")
     return bool(_PAST.search(text)) and not _FUTURE.search(text)
+
+
+_WHEN = re.compile(r"\b(?:when|dates?|what (?:day|month|year|time)|how (?:long|recently)|since)\b", re.IGNORECASE)
+
+
+def asks_when(query: str) -> bool:
+    """Whether the day something was said matters. Given one every time, a small model recites it every time."""
+    text = str(query or "")
+    return about_the_past(text) or bool(_WHEN.search(text)) or date_range(text, datetime.now()) is not None
 
 
 def _tokens(text: str) -> List[str]:
@@ -282,11 +300,15 @@ class SpineRecall:
         if period:
             wanted -= {_stem(month) for month in _MONTHS}
         overview = not wanted and not acronyms and bool(_OVERVIEW.search(text)) and (looking_back or about_operator)
-        if not wanted and not acronyms and not overview and not period:
+        latest = looking_back and not wanted and not period and bool(_LAST_CONVERSATION.search(text))
+        if not wanted and not acronyms and not overview and not period and not latest:
             return []
         pool = self._available(exclude_ids)
+        if latest:
+            return self._as_memories(self._last_conversation(pool, exclude_ids))
         asked = " ".join(_tokens(text))
-        pool = [passage for passage in pool if " ".join(_tokens(passage.text)) != asked]
+        # Asking it before, whole or in part, does not answer it now.
+        pool = [passage for passage in pool if f" {' '.join(_tokens(passage.text))} " not in f" {asked} "]
         if period:
             start, end = (int(moment.timestamp() * 1000) for moment in period)
             in_period = [passage for passage in pool if start <= passage.timestamp < end]
@@ -294,7 +316,11 @@ class SpineRecall:
             in_period = pool
         chosen: List[Passage] = []
         if wanted or acronyms:
-            chosen = self._matching(text, wanted, acronyms, in_period, pool, looking_back=looking_back, dated=bool(period), limit=limit)
+            with self._lock:
+                current = {passage.session_id for passage in self._passages if passage.event_id in exclude_ids}
+            chosen = self._matching(
+                text, wanted, acronyms, in_period, pool, looking_back=looking_back, dated=bool(period), limit=limit, current=current
+            )
         if not chosen and (overview or period):
             chosen = self._highlights(in_period, about_operator=about_operator, limit=limit + 1)
         spare = _WORD_BUDGET
@@ -303,6 +329,24 @@ class SpineRecall:
             spare -= len(passage.text.split())
             if spare >= 0 or not affordable:
                 affordable.append(passage)
+        return self._as_memories(affordable)
+
+    def _last_conversation(self, pool: Sequence[Passage], exclude_ids: Collection[str], limit: int = 5) -> List[Passage]:
+        """The last few things said before this conversation, reaching past a very short one."""
+        with self._lock:
+            current = {passage.session_id for passage in self._passages if passage.event_id in exclude_ids}
+        others = [passage for passage in pool if passage.session_id not in current and len(passage.text.split()) >= 4]
+        chosen: List[Passage] = []
+        spare = _WORD_BUDGET
+        for passage in sorted(others, key=lambda p: p.timestamp, reverse=True)[:limit]:
+            spare -= len(passage.text.split())
+            if spare < 0 and chosen:
+                break
+            chosen.append(passage)
+        return chosen
+
+    @staticmethod
+    def _as_memories(passages: Sequence[Passage]) -> List[Dict[str, Any]]:
         return [
             {
                 "id": passage.event_id,
@@ -312,21 +356,23 @@ class SpineRecall:
                 "timestamp": passage.timestamp,
                 "session_id": passage.session_id,
             }
-            for passage in sorted(affordable, key=lambda passage: passage.timestamp)
+            for passage in sorted(passages, key=lambda passage: passage.timestamp)
         ]
 
     @staticmethod
     def _matching(
         query: str, wanted: Set[str], acronyms: Set[str], candidates: Sequence[Passage], pool: Sequence[Passage],
-        *, looking_back: bool, dated: bool, limit: int,
+        *, looking_back: bool, dated: bool, limit: int, current: Collection[str] = (),
     ) -> List[Passage]:
         spread = Counter(word for passage in pool for word in passage.words)
         weight = {word: math.log(1 + len(pool) / (1 + spread[word])) for word in wanted}
         total = sum(weight.values()) or 1.0
         possessions = {_stem(word) for pair in re.findall(r"\bmy (?:(\w+) )?(\w+)", query.lower()) for word in pair if word}
         possessions &= wanted
+        names = {_stem(word.lower()) for word in _NAMED.findall(query)} & wanted
         earliest_first = bool(re.search(r"\bfirst\b", query, re.IGNORECASE))
         asks_who = bool(re.search(r"\bwho\b", query, re.IGNORECASE))
+        asks = bool(_ASKS.search(query))
         wants_clock = bool(re.search(r"\b(?:hours?|what time)\b", query, re.IGNORECASE))
         scored = []
         for passage in candidates:
@@ -336,11 +382,20 @@ class SpineRecall:
                 continue
             if passage.question and not looking_back:
                 continue
+            # A remark that shares one word with an old one is not asking about it.
+            if not looking_back and not asks and len(matched) < 2 and not spelled_out:
+                continue
             coverage = sum(weight[word] for word in matched) / total
-            if not spelled_out and coverage < (0.3 if looking_back else 0.6):
+            owned = {_stem(word) for pair in re.findall(r"\bmy (?:(\w+) )?(\w+)", passage.text.lower()) for word in pair if word}
+            # "my dog" is answered by whatever they said about their dog, however the question is worded.
+            theirs = bool(possessions & owned & matched)
+            # "What temperature does Juniper need?" shares little but the name with "Juniper has to stay below 78".
+            # The same goes for something said earlier in this conversation that no longer fits in the prompt.
+            related = bool(names & matched & {_stem(word.lower()) for word in _NAMED.findall(passage.text)})
+            related = related or (passage.session_id in current and len(matched) >= 2)
+            if not spelled_out and coverage < (0.3 if looking_back or theirs or related else 0.6):
                 continue
             score = coverage + 1.5 * spelled_out
-            owned = {_stem(word) for pair in re.findall(r"\bmy (?:(\w+) )?(\w+)", passage.text.lower()) for word in pair if word}
             if possessions and not possessions & owned:
                 score *= 0.5  # "my name" is not answered by somebody else's name
             score += 0.5 * bool(wants_clock and re.search(r"\b\d{1,2}(?::\d\d)?\s?(?:am|pm)\b", passage.text, re.IGNORECASE))

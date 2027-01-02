@@ -72,6 +72,8 @@ OBEOS_LINUX_REQUIREMENTS = (
     "PySide6>=6.7.0,<7.0.0",
     "textual>=0.28.0,<0.31.0",
     "structlog>=24.0.0",
+    # Photos sent in chat.
+    "Pillow>=10.0.0",
     # OpenCV, for 3000, would otherwise bring numpy 2.
     "numpy>=1.24,<2",
 )

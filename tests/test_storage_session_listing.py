@@ -58,3 +58,12 @@ def test_init_db_reinitializes_when_database_file_is_gone(tmp_path):
     assert (tmp_path / "events.db").exists()
     store.add_event(Event.new(source="user", type="agent_query", payload={"text": "works"}, session_id="s", timestamp_ms=1))
     assert store.list_recent_sessions()[0]["session_id"] == "s"
+
+
+def test_a_listed_session_updates_when_a_new_message_arrives(tmp_path):
+    store = _store(tmp_path)
+    store.add_event(Event.new(source="user", type="agent_query", payload={"text": "first"}, session_id="s", timestamp_ms=1000))
+    store.list_recent_sessions()[0]["agents"].append("not real")
+    store.add_event(Event.new(source="user", type="agent_query", payload={"text": "second"}, session_id="s", timestamp_ms=1000))
+    listed = store.list_recent_sessions()[0]
+    assert (listed["message_count"], listed["agents"]) == (2, [])

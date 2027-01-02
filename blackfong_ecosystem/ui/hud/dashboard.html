@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Thoughtglass HUD</title>
-  <link rel="stylesheet" href="/hud-static/dashboard.css?v=20260729-hud-mission-control">
+  <link rel="stylesheet" href="/hud-static/dashboard.css?v=20261229-chat-first-3">
 </head>
 <body>
   <div class="app-shell">
@@ -153,6 +153,16 @@
         <section class="workspace-body">
           <section id="operatorMode" class="workbench-panel active">
             <section class="panel-section ribbon-block" data-resizable-section="chat_ribbon">
+              <div id="pendingBanner" class="pending-banner hidden">
+                <div class="pulse-dot"></div>
+                <div>
+                  <strong id="pendingLabel">Working</strong>
+                  <div id="pendingDetail" class="micro-copy">D.A.I.S.E is routing, recalling, and evaluating.</div>
+                </div>
+                <div id="pendingBadge" class="micro-copy">idle</div>
+              </div>
+              <details class="ribbon-details">
+                <summary>Live workflow and brain</summary>
               <div class="section-head compact">
                 <div>
                   <div class="section-kicker">Trace Ribbon</div>
@@ -165,19 +175,12 @@
               </div>
               <div id="operatorRibbon" class="trace-ribbon"></div>
               <div id="chatTraceSummary" class="trace-summary-strip"></div>
-              <div id="pendingBanner" class="pending-banner hidden">
-                <div class="pulse-dot"></div>
-                <div>
-                  <strong id="pendingLabel">Working</strong>
-                  <div id="pendingDetail" class="micro-copy">D.A.I.S.E is routing, recalling, and evaluating.</div>
-                </div>
-                <div id="pendingBadge" class="micro-copy">idle</div>
-              </div>
               <div id="chatBrainPanel" class="chat-brain-panel">
                 <div class="section-kicker">Thoughtglass</div>
                 <strong>Live Brain</strong>
                 <div class="micro-copy">Cognition will appear here as D.A.I.S.E warms up.</div>
               </div>
+              </details>
             </section>
 
             <section class="chat-workspace grow">
@@ -196,7 +199,7 @@
 
               <section class="panel-section composer-shell sticky-composer" data-resizable-section="chat_composer">
                 <label class="section-kicker" for="chatInput">Compose</label>
-                <textarea id="chatInput" rows="5" placeholder="Talk to D.A.I.S.E or enter slash commands like /status, /trace, /cognition forge, /tiny live. You can also say: Create file `path` with content: ..."></textarea>
+                <textarea id="chatInput" rows="2" placeholder="Talk to D.A.I.S.E (Enter sends, Shift+Enter starts a new line) or enter slash commands like /status, /trace, /cognition forge, /tiny live. You can also say: Create file `path` with content: ..."></textarea>
                 <div class="composer-row">
                   <select id="agentSelect">
                     <option value="">Auto route (D.A.I.S.E decides)</option>
@@ -472,7 +475,7 @@
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
-  <script src="/hud-static/dashboard.js?v=20260812-hud-mission-control-v2"></script>
+  <script src="/hud-static/dashboard.js?v=20261229-chat-first-7"></script>
   <script src="/hud-static/panel-focus.js?v=1"></script>
 </body>
 </html>

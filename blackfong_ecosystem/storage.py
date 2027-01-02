@@ -328,6 +328,9 @@ class EventStore:
             dbapi_connection.execute("PRAGMA busy_timeout=30000")
 
         self._session_factory = sessionmaker(bind=self.engine, expire_on_commit=False, future=True)
+        # Session cards by id, each with the (last activity, event count) it was built from. Events are
+        # append-only, so a card stays exact until one of those two changes.
+        self._session_cards: Dict[str, tuple[tuple[int, int], Dict[str, Any]]] = {}
 
     def init_db(self) -> None:
         """
@@ -438,6 +441,8 @@ class EventStore:
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_events_session_id_timestamp ON events(session_id, timestamp)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_events_request_id_timestamp ON events(request_id, timestamp)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS idx_events_correlation_id_timestamp ON events(correlation_id, timestamp)"))
+            # "Latest events of one type" otherwise reads every event of that type, payloads included, to sort them.
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_events_type_timestamp ON events(type, timestamp)"))
 
     def session(self) -> Session:
         return self._session_factory()
@@ -496,6 +501,17 @@ class EventStore:
             rows = q.all()
             return [self._row_to_event(row) for row in rows]
 
+    def list_events_with_payload_value(self, types: Iterable[str], key: str, value: str) -> List[Event]:
+        """Return every event of the given types whose payload field ``key`` equals ``value``, oldest first."""
+        with self.session() as s:
+            rows = (
+                s.query(EventModel)
+                .filter(EventModel.type.in_(set(types)), func.json_extract(EventModel.payload, f"$.{key}") == value)
+                .order_by(EventModel.timestamp.asc())
+                .all()
+            )
+            return [self._row_to_event(row) for row in rows]
+
     def recent_events(self, limit: int = 100) -> List[Event]:
         """Return the most recent events regardless of source or type."""
         return self.list_events(limit=limit)
@@ -552,6 +568,11 @@ class EventStore:
             )
             for row in rows:
                 session_id = str(row.session_id)
+                version = (int(row.last_activity), int(row.event_count))
+                cached = self._session_cards.get(session_id)
+                if cached is not None and cached[0] == version:
+                    sessions.append({**cached[1], "agents": list(cached[1]["agents"])})
+                    continue
                 # Only three payload fields are read, so extract them in SQL instead of hydrating and
                 # JSON-parsing up to 1000 full event rows for every listed session.
                 recent_rows = (
@@ -579,17 +600,17 @@ class EventStore:
                         agents.add(event_source)
                     elif agent_value:
                         agents.add(str(agent_value))
-                sessions.append(
-                    {
-                        "session_id": session_id,
-                        "start_time": int(row.start_time) / 1000.0,
-                        "last_activity": int(row.last_activity) / 1000.0,
-                        "event_count": int(row.event_count),
-                        "message_count": message_count,
-                        "agents": sorted(agents),
-                        "preview": preview,
-                    }
-                )
+                card = {
+                    "session_id": session_id,
+                    "start_time": int(row.start_time) / 1000.0,
+                    "last_activity": int(row.last_activity) / 1000.0,
+                    "event_count": int(row.event_count),
+                    "message_count": message_count,
+                    "agents": sorted(agents),
+                    "preview": preview,
+                }
+                self._session_cards[session_id] = (version, card)
+                sessions.append({**card, "agents": list(card["agents"])})
         return sessions
 
     def list_events_for_request(

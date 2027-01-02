@@ -22,6 +22,7 @@ from .config import chat_settings
 from .events import Event
 from .http_clients import client_for
 from .memory_retrieval import subject_words
+from .model_routing import active_daise_model
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,12 @@ SECRET = re.compile(
 )
 # Carried out when said; see DAISE._memory_command.
 _MEMORY_COMMAND = re.compile(r"(?:\S+\s+){0,2}(?:remember|forget)\b", re.IGNORECASE)
+# What the assistant may do or know. The model labels these "nothing" when they sit in a long, winding message.
+_GRANTS = re.compile(
+    r"\b(?:approved|authori[sz]ed|from now on|(?:you(?:'re| are|re)?|your) (?:also |now )?allowed|(?:you have|giv(?:e|ing) you) (?:my |full )*permission"
+    r"|you(?:'re| are|re|r)? (?:the|my) (?:main |primary |lead )?(?:operator|assistant))\b",
+    re.IGNORECASE,
+)
 SENTENCE_END = re.compile(r"(?<=[a-z0-9)\"'][.!?])\s+|\n+")
 
 _SCHEMA = {
@@ -78,10 +85,11 @@ def label_statement(text: str, client: httpx.Client) -> Dict[str, Any]:
     response = client.post(
         f"{chat_settings.ollama_url.rstrip('/')}/api/chat",
         json={
-            "model": chat_settings.model_for_agent("daise"),
+            "model": active_daise_model(),
             "messages": messages,
             "stream": False,
             "format": _SCHEMA,
+            "think": False,
             "keep_alive": chat_settings.daise_keep_alive,
             # The same runtime options as chat: Ollama reloads the model when they differ.
             "options": {
@@ -238,9 +246,12 @@ def describe(memory: Dict[str, Any]) -> str:
     return f'{_day(memory)}: "{memory["quote"]}"'
 
 
-def recollection(memory: Dict[str, Any], speaker: str) -> str:
-    verb = "asked you" if memory.get("kind") == "asked" else "said to you"
-    return f'{_day(memory)} {speaker} {verb}: "{memory["quote"]}"'
+def recollection(memory: Dict[str, Any], speaker: str, *, dated: bool = True) -> str:
+    # Naming her tells the model who "you" is inside the quote. With "said to you", it took "you are the main
+    # operator" to mean the person it was talking to.
+    verb = f"{'asked' if memory.get('kind') == 'asked' else 'told'} D.A.I.S.E."
+    when = f"On {_day(memory)} " if dated else ""
+    return f'{when}{speaker} {verb}: "{memory["quote"]}"'
 
 
 class MemoryLearner:
@@ -344,6 +355,8 @@ class MemoryLearner:
                         continue
                     asked += 1
                     label = label_statement(sentence, client)
+                    if label.get("kind") not in KINDS and _GRANTS.search(sentence):
+                        label = {**label, "kind": "decision"}
                     if label.get("kind") in KINDS:
                         kept += self.learned.remember(
                             sentence,

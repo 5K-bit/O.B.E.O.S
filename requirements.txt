@@ -59,4 +59,4 @@ pytest>=7.4.0
 -e ./Night-watch-OS
 -e ./Blackforge
 -e ./Max-Payne
-
+Pillow>=10.0.0

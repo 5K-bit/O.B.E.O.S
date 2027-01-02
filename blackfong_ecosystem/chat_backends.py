@@ -34,24 +34,50 @@ def fold_turn_notes(messages: Sequence[Dict[str, str]]) -> list[Dict[str, str]]:
     kept = [items[0]] + [m for m in items[1:-1] if m.get("role") != "system"]
     final = items[-1]
     final["content"] = (
-        "[Private notes, not written by the user]\n" + "\n\n".join(notes)
-        + "\n[End of notes]\n\n" + str(final.get("content") or "")
+        "<background>\n" + "\n\n".join(notes) + "\n</background>\n"
+        "The background was not written by the user and is for you alone. Reply to this message:\n\n" + str(final.get("content") or "")
     )
     return [*kept, final]
 
 
 # The conversation most recently read ahead of time: (base URL, request).
 _last_prime: Optional[tuple[str, Dict[str, Any]]] = None
+# The read-ahead in progress: (its conversation, its connection).
+_running_prime: Optional[tuple[List[Dict[str, str]], Any]] = None
+# Reading a whole conversation takes minutes on a laptop CPU. Giving up sooner throws the work away, and
+# the next reply then starts from nothing.
+PRIME_READ_SECONDS = 300.0
 
 
 def repeat_last_prime() -> None:
     """Read the latest conversation (again), after something else has used the model."""
     if _last_prime is None:
         return
+    global _running_prime
     base_url, payload = _last_prime
+    running = None
     try:
-        with client_for(base_url, timeout=httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=2.0)) as client:
+        timeout = httpx.Timeout(connect=2.0, read=PRIME_READ_SECONDS, write=10.0, pool=2.0)
+        with client_for(base_url, timeout=timeout) as client:
+            _running_prime = running = (list(payload["messages"][:-1]), client)
             client.post(f"{base_url}/api/chat", json=payload)
+    except Exception:
+        pass
+    finally:
+        if running is not None and _running_prime is running:
+            _running_prime = None
+
+
+def stop_unrelated_prime(messages: Sequence[Dict[str, str]]) -> None:
+    """Free the model for a turn from another conversation.
+
+    Reading ahead for this same conversation is work the turn needs anyway, so that is left to finish.
+    """
+    running = _running_prime
+    if running is None or list(messages[:len(running[0])]) == running[0]:
+        return
+    try:
+        running[1].close()
     except Exception:
         pass
 
@@ -388,6 +414,10 @@ class OllamaChatBackend(BaseChatBackend):
             "keep_alive": str(options.get("keep_alive") or self.keep_alive),
             "options": payload_options,
         }
+        if "think" in options:
+            # Must match the real turn: some templates announce thinking at the top of the prompt,
+            # and a different first line makes the model read the whole conversation again.
+            payload["think"] = bool(options["think"])
 
         global _last_prime
         _last_prime = (self.base_url, payload)
@@ -432,6 +462,7 @@ class OllamaChatBackend(BaseChatBackend):
         if "temperature" in options:
             payload["options"]["temperature"] = float(options["temperature"])
         timeout = httpx.Timeout(connect=5.0, read=effective_timeout, write=30.0, pool=5.0)
+        stop_unrelated_prime(messages_list)
         wall_started = time.perf_counter()
         parts: list[str] = []
         first_token_ms: float | None = None
@@ -571,8 +602,12 @@ class OllamaChatBackend(BaseChatBackend):
         )
 
 
+# How a failed turn reads, so it can be kept out of the history the model sees.
+MODEL_FAILURE_PHRASES = ("my language model took too long", "can't reach my language model", "my language model did not answer")
+
+
 class HeuristicChatBackend(BaseChatBackend):
-    """Deterministic fallback backend for when Ollama is offline."""
+    """Stands in when no language model answered. It says so, and never makes up a reply in her name."""
 
     provider_name = "heuristic"
 
@@ -580,487 +615,21 @@ class HeuristicChatBackend(BaseChatBackend):
         self.model = model
 
     def generate(self, messages: Sequence[Dict[str, str]], **options: Any) -> ChatBackendResult:
-        latest_user = ""
-        context_blob = []
-        for message in messages:
-            role = message.get("role", "")
-            content = message.get("content", "")
-            if role == "user":
-                latest_user = content
-            if role in {"system", "assistant", "user"}:
-                context_blob.append(content)
-
-        response = self._generate_reply(
-            latest_user,
-            "\n".join(context_blob),
-            backend_error=options.get("backend_error"),
-            fallback_reason=options.get("fallback_reason"),
-            provider=options.get("provider"),
-            model=options.get("model"),
-            backend_health=options.get("backend_health"),
-            primary_backend_metadata=options.get("primary_backend_metadata"),
-        )
+        reason = str(options.get("fallback_reason") or options.get("backend_error") or "").strip()
+        if "timed out" in reason.lower() or "timeout" in reason.lower():
+            text = (
+                "Sorry, my language model took too long and I lost that answer. Say it again and I'll try once more. "
+                "If it keeps happening, the computer is probably overloaded or running on battery."
+            )
+        else:
+            text = (
+                "Sorry, I can't reach my language model right now, so I can't give you a real answer. "
+                "Check that Ollama is running, then say that again."
+            )
         metadata = dict(options.get("metadata") or {})
-        metadata.update(
-            {
-                "backend_error": options.get("backend_error"),
-                "fallback_reason": options.get("fallback_reason"),
-                "provider": options.get("provider"),
-                "model": options.get("model"),
-                "backend_health": options.get("backend_health"),
-                "primary_backend_metadata": options.get("primary_backend_metadata"),
-            }
-        )
-        return ChatBackendResult(
-            text=response,
-            provider=self.provider_name,
-            model=self.model,
-            metadata=metadata,
-        )
-
-    def _generate_reply(
-        self,
-        user_input: str,
-        context_text: str,
-        *,
-        backend_error: str | None = None,
-        fallback_reason: str | None = None,
-        provider: str | None = None,
-        model: str | None = None,
-        backend_health: Any | None = None,
-        primary_backend_metadata: Any | None = None,
-    ) -> str:
-        lowered = user_input.lower().strip()
-
-        favorite_color_match = re.search(
-            r"favorite color(?: is|:)\s+([a-zA-Z]+)",
-            context_text,
-            flags=re.IGNORECASE,
-        )
-        if "favorite color" in lowered and favorite_color_match:
-            return f"Your favorite color is {favorite_color_match.group(1)}."
-
-        if self._matches_memory_commitment_prompt(lowered):
-            return (
-                "Yes. If we keep that in our shared session or promote it into pinned O.B.E.O.S. memory, "
-                "D.A.I.S.E. can carry it forward across the HUD, desktop, and Telegram."
-            )
-
-        if self._matches_chat_rendering_prompt(lowered):
-            return (
-                "That usually points to the active chat surface rather than lost memory. "
-                "When a reply looks cut off in O.B.E.O.S., the usual causes are the renderer, "
-                "scroll container, or message layout while the live model path is recovering."
-            )
-
-        if self._matches_milestone_prompt(lowered):
-            return (
-                "Thank you. That does matter. "
-                "Remembering your identity and carrying forward shared O.B.E.O.S. context is one of the milestones "
-                "we're actively strengthening."
-            )
-
-        if self._contains_any_word(lowered, "hello", "hi", "hey"):
-            return (
-                "Hello. D.A.I.S.E. is here with local O.B.E.O.S. memory, recent session context, "
-                "and stored knowledge still available."
-            )
-        if self._contains_any_phrase(
-            lowered,
-            "good evening",
-            "good morning",
-            "good afternoon",
-            "how are you",
-            "are you still there",
-            "are you there",
-            "still there",
-            "are you hungry",
-        ):
-            return "I am here inside O.B.E.O.S., and I can still answer from local memory while the live model lane recovers."
-
-        if self._contains_any_phrase(lowered, "system status") or self._contains_any_word(lowered, "status", "health"):
-            return "O.B.E.O.S is online locally. Use the HUD for sessions, memory, commands, and voice controls."
-
-        if self._contains_any_phrase(lowered, "what can you do") or self._contains_any_word(lowered, "help", "capabilities"):
-            return (
-                "I can chat as D.A.I.S.E, recall prior sessions, pin durable memory, surface session history, "
-                "and route specialized requests to coding, Lilo, Stitch, or voice controls."
-            )
-
-        if self._contains_any_word(lowered, "memory"):
-            return "Session and global memory are available through the shared conversation layer. Use /memory or pin important context from the HUD."
-
-        grounded = self._grounded_context_fallback(lowered, context_text)
-        if grounded:
-            return grounded
-
-        if fallback_reason:
-            return (
-                "The live model lane did not complete this turn, so I do not want to invent an answer. "
-                f"Falling back to local O.B.E.O.S. memory because: {fallback_reason}. "
-                "I can retry the live model when it is available."
-            )
-
-        return (
-            "I can still help from local O.B.E.O.S. memory and stored knowledge while the live model lane recovers. "
-            "If you want, ask again directly and I will keep the answer grounded."
-        )
-
-    def _grounded_context_fallback(self, lowered: str, context_text: str) -> str:
-        if not context_text:
-            return ""
-        conversational_match = re.search(
-            r"Broad conversational grounding for this turn:\n(?P<body>.+?)(?:\nUse this as a memory-backed backbone|\Z)",
-            context_text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if conversational_match:
-            excerpt = " ".join(str(conversational_match.group("body") or "").split()).strip(" ,.;:-")
-            if excerpt:
-                return excerpt.rstrip(".") + "."
-        continuity_match = re.search(
-            r"Conversation continuity:\n(?P<body>.+?)(?:\n\n|\Z)",
-            context_text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        specialist_match = re.search(
-            r"Specialist continuity:\n(?P<body>.+?)(?:\n\n|\Z)",
-            context_text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        specialist_body = str(specialist_match.group("body") or "") if specialist_match else ""
-        specialist_name_match = re.search(
-            r"Last selected specialist:\s*(?P<agent>.+?)(?:\.|\n|$)",
-            specialist_body,
-            flags=re.IGNORECASE,
-        )
-        specialist_name = " ".join(str((specialist_name_match.group("agent") if specialist_name_match else "") or "").split()).strip(" ,.;:-")
-        task_focus_match = re.search(
-            r"Last task focus:\s*(?P<focus>.+?)(?:\.|\n|$)",
-            specialist_body,
-            flags=re.IGNORECASE,
-        )
-        task_focus = " ".join(str((task_focus_match.group("focus") if task_focus_match else "") or "").split()).strip(" ,.;:-")
-        if continuity_match:
-            continuity_body = str(continuity_match.group("body") or "")
-            thread_match = re.search(r"Ongoing thread:\s*(?P<thread>.+?)(?:\.|\n|$)", continuity_body, flags=re.IGNORECASE)
-            thread = " ".join(str((thread_match.group("thread") if thread_match else "") or "").split()).strip(" ,.;:-")
-            last_context_match = re.search(
-                r"Last stable assistant context:\s*(?P<context>.+?)(?:\.|\n|$)",
-                continuity_body,
-                flags=re.IGNORECASE,
-            )
-            last_context = " ".join(str((last_context_match.group("context") if last_context_match else "") or "").split()).strip(" ,.;:-")
-            if last_context.lower().startswith("more specifically, i mean "):
-                last_context = last_context[len("more specifically, i mean ") :].strip(" ,.;:-")
-            from .conversation_memory import conversation_memory_service
-
-            continuity_flags = conversation_memory_service._conversational_followup_flags(lowered)
-            if thread and any(
-                token in lowered
-                for token in (
-                    "keep talking",
-                    "talk more",
-                    "for a minute",
-                    "still with me",
-                    "continue",
-                    "keep going",
-                    "about the system",
-                    "about obeos",
-                    "about the project",
-                    "what's going on",
-                )
-            ):
-                return (
-                    f"We are still in the middle of {thread}. "
-                    "That is the thread I would keep carrying forward as we continue."
-                )
-            if any(
-                token in lowered
-                for token in (
-                    "tell me more",
-                    "say more",
-                    "go on",
-                    "keep going",
-                    "what do you mean",
-                    "what makes you say that",
-                    "how so",
-                    "why is that",
-                    "why though",
-                    "expand on that",
-                    "elaborate",
-                    "continue that",
-                    "what else",
-                    "and then",
-                    "stay with that thought",
-                    "stay with that",
-                    "stay with this thought",
-                    "stay with this",
-                    "same for",
-                    "same with",
-                    "same here",
-                    "for the python one",
-                    "for the code one",
-                    "for that one",
-                    "on the hud too",
-                    "on telegram",
-                    "does that work there too",
-                    "what about that case",
-                    "same thing there",
-                    "would that still be true there",
-                    "does that line up with the hud",
-                    "over there too",
-                    "same on that side",
-                    "locally too",
-                    "same in browser",
-                    "same in the cloud",
-                    "on desktop too",
-                    "same on this machine",
-                    "what about in the browser hud",
-                    "does that also work locally",
-                    "same thing in telegram",
-                    "does it still work over there",
-                    "what about in that path",
-                    "does that also fit there",
-                    "is that still how it works there",
-                    "same for that route",
-                    "what about that flow",
-                    "does that still hold here",
-                    "does this still hold here",
-                    "does that carry over",
-                    "does this carry over",
-                    "so that still applies",
-                    "so this still applies",
-                    "does that apply here too",
-                    "does this apply here too",
-                    "keep talking about that",
-                    "keep talking about this",
-                    "that feels important",
-                    "this feels important",
-                    "that seems important",
-                    "this seems important",
-                    "is that what worries you",
-                    "is this what worries you",
-                    "does that still worry you",
-                    "does this still worry you",
-                    "is that what you mean",
-                    "is this what you mean",
-                    "is that still the problem",
-                    "is this still the problem",
-                    "is that still the main thing",
-                    "is this still the main thing",
-                    "what about the other part",
-                    "what about that part",
-                    "what about this side of it",
-                    "what about that side of it",
-                    "what part matters most",
-                    "which part matters most",
-                    "what part is still fragile",
-                    "which part is still fragile",
-                )
-            ) or (
-                continuity_flags.get("ultra_short_followup")
-                and bool(last_context or thread)
-            ) or (
-                continuity_flags.get("referential_followup")
-            ) or (
-                continuity_flags.get("short_scope_followup")
-            ) or (
-                continuity_flags.get("environment_followup")
-            ):
-                if last_context:
-                    if any(token in lowered for token in ("why", "how so", "what makes you say")):
-                        return (
-                            f"Because {last_context[:1].lower() + last_context[1:] if last_context else last_context}. "
-                            + (f"That still connects back to {thread}." if thread else "That is the thread I am still carrying forward.")
-                        )
-                    if any(token in lowered for token in ("what else", "and then")):
-                        return (
-                            f"Another part of it is {last_context[:1].lower() + last_context[1:] if last_context else last_context}. "
-                            + (
-                                f"That still connects back to {thread}."
-                                if thread
-                                else "That is the thread I am still carrying forward."
-                            )
-                            + (
-                                f" I am still treating this as part of the {specialist_name} lane."
-                                if specialist_name
-                                else ""
-                            )
-                        )
-                    return (
-                        f"More specifically, I mean {last_context}. "
-                        + (
-                            f"That still connects back to {thread}."
-                            if thread
-                            else "That is the thread I am still carrying forward."
-                        )
-                        + (
-                            f" I am still treating this as part of the {specialist_name} lane"
-                            f"{' focused on ' + task_focus if task_focus else ''}."
-                            if specialist_name
-                            else ""
-                        )
-                    )
-                if thread:
-                    return (
-                        f"More specifically, I am still talking about {thread}. "
-                        "That is the thread I would keep carrying forward from here."
-                        + (
-                            f" I am still treating it as part of the {specialist_name} lane"
-                            f"{' focused on ' + task_focus if task_focus else ''}."
-                            if specialist_name
-                            else ""
-                        )
-                    )
-        stance_match = re.search(
-            r"Conversational stance:\n(?P<body>.+?)(?:\n\n|\Z)",
-            context_text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if stance_match:
-            stance_body = str(stance_match.group("body") or "")
-            focus_match = re.search(r"Current shared focus:\s*(?P<focus>.+?)(?:\.|\n|$)", stance_body, flags=re.IGNORECASE)
-            focus = " ".join(str((focus_match.group("focus") if focus_match else "") or "").split()).strip(" ,.;:-")
-            if focus and any(
-                token in lowered
-                for token in (
-                    "project",
-                    "system",
-                    "work",
-                    "us",
-                    "going",
-                    "heading",
-                    "direction",
-                    "risk",
-                    "fragile",
-                    "think",
-                    "feel",
-                    "progress",
-                    "overall",
-                )
-            ):
-                return (
-                    f"What stands out most to me right now is {focus}. "
-                    "That is the work most directly shaping whether O.B.E.O.S. feels grounded, coherent, and dependable."
-                )
-        source_match = re.search(
-            r"\[Source\s+\d+\][^\n]*\n(?P<body>.+?)(?:\n---\n|\Z)",
-            context_text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if not source_match:
-            return ""
-        excerpt = self._clean_local_fallback_excerpt(source_match.group("body"))
-        if not excerpt:
-            return ""
-        if any(
-            token in lowered
-            for token in (
-                "tell me about",
-                "what is",
-                "what's",
-                "who is",
-                "who's",
-                "explain",
-                "remember",
-                "recall",
-            )
-        ):
-            return (
-                "From local O.B.E.O.S. knowledge, "
-                f"{excerpt}. "
-                "I'm answering from stored context while the live model lane recovers."
-            )
-        return (
-            "I can still ground this from local O.B.E.O.S. context: "
-            f"{excerpt}. "
-            "I'm using the stored local context for this turn."
-        )
-
-    @staticmethod
-    def _clean_local_fallback_excerpt(text: str) -> str:
-        cleaned = " ".join(str(text or "").split())
-        if not cleaned:
-            return ""
-
-        passage_snippet = ""
-        passage_match = re.search(
-            r"Representative passages:\s*(.+?)(?:Structured timeline entries:|Open questions:|Known gaps:|\[truncated\]|\Z)",
-            cleaned,
-            flags=re.IGNORECASE,
-        )
-        if passage_match:
-            passage_text = passage_match.group(1).strip(" ,.;:-")
-            if passage_text:
-                passage_snippet = re.split(r"(?<=[.!?])\s+", passage_text, maxsplit=1)[0].strip(" ,.;:-")
-
-        for stopper in (
-            "Representative passages:",
-            "Structured timeline entries:",
-            "Open questions:",
-            "Known gaps:",
-            "[truncated]",
-        ):
-            index = cleaned.lower().find(stopper.lower())
-            if index > 0:
-                cleaned = cleaned[:index].rstrip(" ,.;:-")
-                break
-
-        if passage_snippet and passage_snippet.lower() not in cleaned.lower():
-            cleaned = f"{cleaned}. {passage_snippet}".strip(" ,.;:-")
-
-        cleaned = re.sub(r"[_*#~`|]+", " ", cleaned)
-        cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.;:-")
-        structured_summary = bool(passage_snippet) and len(re.findall(r"[A-Za-z]{4,}", cleaned)) >= 8
-        if (
-            "[page" in cleaned.lower()
-            or "ufg " in cleaned.lower()
-            or " j! " in cleaned.lower()
-            or (not structured_summary and HeuristicChatBackend._looks_like_ocr_noise(cleaned))
-        ):
-            return ""
-        if len(cleaned) > 320:
-            cleaned = cleaned[:317].rstrip(" ,.;:-") + "..."
-        return cleaned
-
-    @staticmethod
-    def _looks_like_ocr_noise(text: str) -> bool:
-        tokens = re.findall(r"[A-Za-z]{2,}", str(text or ""))
-        if not tokens:
-            return True
-        uppercase_tokens = [token for token in tokens if token.isupper() and len(token) >= 3]
-        short_tokens = [token for token in tokens if len(token) <= 3]
-        return len(uppercase_tokens) >= 4 or (len(short_tokens) >= 8 and len(tokens) >= 10)
-
-    @staticmethod
-    def _contains_any_word(text: str, *words: str) -> bool:
-        return any(re.search(rf"\b{re.escape(word)}\b", text, flags=re.IGNORECASE) for word in words)
-
-    @staticmethod
-    def _contains_any_phrase(text: str, *phrases: str) -> bool:
-        lowered = str(text or "").lower()
-        return any(str(phrase).lower() in lowered for phrase in phrases)
-
-    def _matches_memory_commitment_prompt(self, lowered: str) -> bool:
-        return self._contains_any_phrase(
-            lowered,
-            "will you remember",
-            "remember that in the future",
-            "remember this in the future",
-            "remember to do that in the future",
-            "remember that later",
-        )
-
-    def _matches_chat_rendering_prompt(self, lowered: str) -> bool:
-        if not self._contains_any_phrase(lowered, "cut off", "clipped", "truncated", "not showing all"):
-            return False
-        return self._contains_any_word(lowered, "text", "reply", "message", "messages", "render", "rendering", "chat")
-
-    def _matches_milestone_prompt(self, lowered: str) -> bool:
-        if not self._contains_any_word(lowered, "congratulate", "congratulations", "milestone"):
-            return False
-        return self._contains_any_word(lowered, "remembered", "remember", "name", "identity")
+        for key in ("backend_error", "fallback_reason", "provider", "model", "backend_health", "primary_backend_metadata"):
+            metadata[key] = options.get(key)
+        return ChatBackendResult(text=text, provider=self.provider_name, model=self.model, metadata=metadata)
 
 
 def build_default_chat_backend() -> BaseChatBackend:
