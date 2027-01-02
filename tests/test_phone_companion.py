@@ -4,6 +4,7 @@ import base64
 import gzip
 import io
 import json
+import sys
 import threading
 import time
 
@@ -15,6 +16,7 @@ from blackfong_ecosystem.daise.reasoning_pipeline import process_request_v1
 from blackfong_ecosystem.file_scope_service import FileScopeService
 from blackfong_ecosystem.file_workflow import FileWorkflowService
 from blackfong_ecosystem.phone_companion import DEFAULT_QUICK_ACTIONS, MAX_DIFF_LINES, quick_actions
+from blackfong_ecosystem.private_files import is_private_file
 from tests.test_legion_dashboard import EchoLegionOrchestrator, build_dashboard, build_memory, pair_client
 from tests.test_photos_and_ratings import hub, picture  # noqa: F401 - hub is a fixture
 
@@ -176,6 +178,20 @@ def test_private_files_cannot_be_opened_or_changed_remotely(files, name):
     assert not dashboard.file_workflow.propose(path=str(root / name), proposed_content="x")["success"]
     assert not dashboard.file_workflow.read(str(root / name)).get("success")
     assert b"hunter2" not in client.get("/api/legion/capabilities").data
+
+
+@pytest.mark.parametrize("spelling", ["id_rsa::$DATA", ".env::$DATA", ".env.", "id_rsa. ", "token.txt..", "release.key:stream"])
+def test_other_windows_spellings_of_a_private_name_count_too(spelling):
+    assert is_private_file(f"folder/{spelling}")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows opens these spellings")
+@pytest.mark.parametrize("ending", ["::$DATA", ".", " "])
+def test_windows_cannot_be_talked_into_opening_a_private_file(files, ending):
+    _, client, root = files
+    (root / "id_rsa").write_text("SECRET=hunter2")
+    reply = client.post("/api/files/read", json={"path": str(root / "id_rsa") + ending})
+    assert b"hunter2" not in reply.data
 
 
 @pytest.mark.parametrize("name", [".env.example", "tokenizer.py", "secrets_guide.md", "keyboard.json", "main.py"])

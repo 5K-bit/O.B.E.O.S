@@ -17,4 +17,6 @@ _PRIVATE_NAME = re.compile(
 
 
 def is_private_file(path: Path | str) -> bool:
-    return _PRIVATE_NAME.fullmatch(Path(path).name) is not None
+    # Windows opens "id_rsa::$DATA", "id_rsa." and "id_rsa " as id_rsa.
+    name = Path(path).name.split(":", 1)[0].rstrip(". ")
+    return _PRIVATE_NAME.fullmatch(name) is not None

@@ -18,4 +18,6 @@ def test_history_precedes_changing_evidence_and_current_turn_is_unique():
     assert messages[-1] == {"role": "user", "content": "It began raining."}
     assert sum(m["content"] == "It began raining." for m in messages) == 1
     assert "Direct Artificial Intelligence System Environment" in messages[0]["content"]
-    assert metrics["system_prompt_chars"] < 1500  # read once at startup, then cached
+    # Read once at startup, then cached. Every sentence was added for a reply she got wrong, so shorten it only
+    # with tools/talk_to_daise.py at hand.
+    assert metrics["system_prompt_chars"] < 1800

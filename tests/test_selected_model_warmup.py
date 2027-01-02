@@ -12,7 +12,8 @@ def test_llamacpp_warmup_never_loads_ollama(monkeypatch):
 def test_ollama_warmup_uses_primary_only(monkeypatch):
     calls = []
     monkeypatch.setattr(backend_warmup, "chat_settings", SimpleNamespace(
-        daise_backend="ollama", model_for_agent=lambda agent: "selected", ollama_timeout=120))
+        daise_backend="ollama", ollama_timeout=120))
+    monkeypatch.setattr(backend_warmup, "active_daise_model", lambda: "selected")
     def warm(**kwargs):
         calls.append(kwargs)
         return {"status": "error", "error": "unavailable"}
